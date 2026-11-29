@@ -1,3 +1,4 @@
+import { UpdateNotice } from './components/Updates';
 import { versionFiles } from './version-files';
 import { PROJECT_CATEGORIES, projectClassification } from '@dreamatic/project-data/project-classification';
 import { usePublication } from "./publication-state";
@@ -580,7 +581,7 @@ export function App() {
   }
 
   return (
-    <div ref={shellRef} style={{ "--tool-width": `${toolPanel.width}px` } as CSSProperties} className={`app-shell ${toolPanel.dragging ? "resizing-tools" : ""} ${toolVisible ? "panel-open" : "panel-collapsed"} workbench-layout ${projectPanelOpen ? "sidebar-open" : "sidebar-collapsed"} ${navigationOpen ? "navigation-open" : ""}`}>
+    <><UpdateNotice /><div ref={shellRef} style={{ "--tool-width": `${toolPanel.width}px` } as CSSProperties} className={`app-shell ${toolPanel.dragging ? "resizing-tools" : ""} ${toolVisible ? "panel-open" : "panel-collapsed"} workbench-layout ${projectPanelOpen ? "sidebar-open" : "sidebar-collapsed"} ${navigationOpen ? "navigation-open" : ""}`}>
       <Sidebar
         view={view}
         onChangeView={navigate}
@@ -645,6 +646,6 @@ export function App() {
       {connectionError && <div className="connection-banner"><span><strong>{t("Server unavailable")}</strong><small>{t(connectionError)}</small></span><button onClick={() => void loadWorkspace()} disabled={loading}><RefreshCw className={loading ? "spin" : ""} size={14} /> {loading ? t("Connecting…") : t("Reconnect")}</button></div>}
       {notice && <div className="toast">{t(notice)}</div>}
       {settingsOpen && runtimeConfig && <SettingsModal initial={runtimeConfig} onClose={() => setSettingsOpen(false)} onSave={saveSettings} />}
-    </div>
+    </div></>
   );
 }

@@ -10,7 +10,7 @@ async function run(bin, args) {
 }
 const version = await syncReleaseVersion(root);
 // Use the host's DMG tool: no additional packaging binary needs to be downloaded.
-await run(process.execPath, [join(root, 'node_modules/electron-builder/cli.js'), '--config', 'apps/desktop/builder.cjs', '--mac', '--arm64', '--dir']);
+await run(process.execPath, [join(root, 'node_modules/electron-builder/cli.js'), '--config', 'apps/desktop/builder.cjs', '--mac', '--arm64', '--publish', 'never']);
 const output = join(root, 'release', `DreamaticArt-${version}-mac-arm64.dmg`);
 const temporary = await mkdtemp(join(root, 'release', '.package-'));
 const stage = join(temporary, 'contents');

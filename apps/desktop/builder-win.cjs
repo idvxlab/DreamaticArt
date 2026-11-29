@@ -17,6 +17,8 @@ module.exports = {
   }],
   win: {
     icon: join(runtime, 'Dreamatic.ico'),
+    publisherName: process.env.DREAMATIC_WINDOWS_PUBLISHER || 'DreamaticArt',
+    verifyUpdateCodeSignature: true,
     target: [{ target: 'nsis', arch: ['x64'] }],
   },
   nsis: {
@@ -30,6 +32,7 @@ module.exports = {
     deleteAppDataOnUninstall: false,
   },
   artifactName: '${productName}-${version}-windows-${arch}-setup.${ext}',
+  publish: [{ provider: 'generic', url: 'https://www.dreamatic.art/api/releases/update/' }],
   npmRebuild: false,
   afterPack: async context => {
     // Workspace packages are Windows junctions. Dereference them so the

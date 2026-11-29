@@ -1,9 +1,10 @@
+import { createDesktopUpdateGate } from './update/desktop-gate.mjs';
 import { classifySolutionIntent } from './solution-intent.js';
 import { listSolutionTasks, projectSolutionTasksInProgress, solutionTaskAction, solutionTasksInProgress, stopSolutionTasks, submitSolutionTask } from './solution-tasks.js';
 import { getFinalSolutionId, listSolutionVersions, readSolutionFile, setFinalSolutionId } from './solution-versions.js';
 import { finalizeImageEdit } from './image-edit-output.js';
 import { preflightImageEdit } from './image-edit.js';
-import { submitEditorTask, listEditorTasks, cancelEditorTask, waitEditorTask, type EditorInput } from './editor.js';
+import { submitEditorTask, listEditorTasks, cancelEditorTask, waitEditorTask, editorTasksInProgress, type EditorInput } from './editor.js';
 import { randomUUID as editorUUID } from 'node:crypto';
 import { imageEditSettings } from './image-edit.js';
 import { uploadProjectMedia } from "./media-upload.js";
@@ -52,6 +53,9 @@ function notifyDesktopPower(busy: boolean): void {
 let registry = new SessionRegistry(repoRoot, workspaceDir, notifyDesktopPower);
 let previews = new PreviewService(workspaceDir);
 await registry.initialize();
+const updateGate = desktop ? createDesktopUpdateGate({
+  busy: () => applyingConfiguration || registry.busy || editorTasksInProgress() || solutionTasksInProgress() || publicationInProgress() || portfolioInProgress(),
+}) : undefined;
 
 const CONTENT_TYPES = new Map([
   [".html", "text/html; charset=utf-8"],
@@ -207,6 +211,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
   try {
     if (applyingConfiguration) { json(response, 503, { error: "Configuration is being applied. Please wait." }); return; }
     const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
+    if (updateGate?.sealed || updateGate?.draining && !['GET', 'HEAD'].includes(request.method ?? 'GET') && !url.pathname.endsWith('/canvas')) { json(response, 503, { error: 'Update is waiting for a safe restart' }); return; }
+    if (updateGate && url.pathname !== '/api/health' && !url.pathname.endsWith('/workflow/stream')) { const done = updateGate.track(); response.once('finish', done); response.once('close', done); }
     if (request.method === "GET" && url.pathname === "/api/performance") {
       json(response, 200, serverPerformance()); return;
     }
@@ -645,10 +651,12 @@ let shuttingDown = false;
 async function shutdown(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  updateGate?.dispose();
   await Promise.allSettled([registry.dispose(), stopSolutionTasks()]);
   await previews.close();
   server.close();
   server.closeAllConnections();
+  if (desktop && process.connected) process.disconnect();
 }
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);

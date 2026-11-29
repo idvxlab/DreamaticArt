@@ -66,3 +66,7 @@ For Electron, use `npm run desktop` on Apple Silicon macOS or `npm run desktop:w
 - [Frontend design system](docs/FRONTEND-DESIGN-SYSTEM.md)
 
 Created by [Intelligent Design & Innovation Lab](https://idvxlab.com/).
+
+## Desktop automatic updates
+
+Windows and macOS applications provide a separate **Settings → System updates** tab. See [desktop automatic updates](docs/AUTO-UPDATE.md) for signing, release assets and recovery. Source Web/dev installations retain the original startup and manual maintenance workflow.

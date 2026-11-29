@@ -1,3 +1,5 @@
+import { UpdateSettings } from './Updates';
+import { isDesktopUpdate, registerUpdateFlush } from '../update-state';
 import { useI18n } from "../i18n";
 import { Save, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -9,6 +11,15 @@ export function SettingsModal({ initial, onClose, onSave }: SettingsModalProps) 
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [module, setModule] = useState(initial.modules[0]!.id);
   const [saving, setSaving] = useState(false), [error, setError] = useState<string>();
+  const modules = isDesktopUpdate() ? [...initial.modules, { id: 'updates', title: 'System updates', description: '' }] : initial.modules;
+  const updateTab = module === 'updates';
+  const draft = useRef({ values, secrets }); draft.current = { values, secrets };
+  useEffect(() => {
+    if (!isDesktopUpdate()) return;
+    return registerUpdateFlush(async () => {
+      if (Object.entries(draft.current.values).some(([key, value]) => value !== initial.values[key]) || Object.values(draft.current.secrets).some(Boolean)) throw new Error('Save settings before updating');
+    });
+  }, [initial]);
   const dialog = useRef<HTMLElement>(null);
   useEffect(() => { dialog.current?.querySelector<HTMLButtonElement>('[role="tab"]')?.focus(); }, []);
   async function submit() {
@@ -18,7 +29,7 @@ export function SettingsModal({ initial, onClose, onSave }: SettingsModalProps) 
     finally { setSaving(false); }
   }
   const fields = initial.fields.filter((field) => field.module === module);
-  const activeModule = initial.modules.find((item) => item.id === module)!;
+  const activeModule = modules.find((item) => item.id === module)!;
   const basicKeysByModule: Record<string, string[]> = {
     reasoning: ["DREAMATIC_PROVIDER_TYPE", "DREAMATIC_BASE_URL", "DREAMATIC_API_KEY", "DREAMATIC_MODEL"],
     image: ["DREAMATIC_IMAGE_BASE_URL", "DREAMATIC_IMAGE_API_KEY", "DREAMATIC_IMAGE_MODEL", "DREAMATIC_IMAGE_DEFAULT_SIZE", "DREAMATIC_IMAGE_EDIT_ENABLED", "DREAMATIC_IMAGE_EDIT_MODEL"],
@@ -39,19 +50,19 @@ export function SettingsModal({ initial, onClose, onSave }: SettingsModalProps) 
       if (event.key === "Escape" && !saving) onClose();
       if (event.key === "Tab") { const controls = [...dialog.current!.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"], summary')].filter(control => control.getClientRects().length > 0); const first = controls[0], last = controls.at(-1); if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); } }
     }}>
-      <header><div className="settings-icon"><SlidersHorizontal size={17} /></div><span><strong id="settings-title">{t("Settings")}</strong><small>{t("Read and save the project .env configuration")}</small></span><button type="button" title={t("Close settings")} aria-label={t("Close settings")} disabled={saving} onClick={onClose}><X size={16} /></button></header>
-      <div className="config-source"><code title={initial.envPath}>{initial.envPath}</code><span>{t(initial.pendingApply ? "The configuration file has changes waiting to be applied. Save to apply them." : "Changes apply automatically after saving, including to existing conversations.")}</span></div>
-      <div className="config-tabs" role="tablist" aria-label={t("Configuration modules")}>{initial.modules.map((item, index) => <button type="button" key={item.id} id={`config-tab-${item.id}`} role="tab" aria-selected={module === item.id} aria-controls={`config-panel-${item.id}`} tabIndex={module === item.id ? 0 : -1} onClick={() => setModule(item.id)} onKeyDown={(event) => {
-        if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) { event.preventDefault(); const next = event.key === "Home" ? 0 : event.key === "End" ? initial.modules.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + initial.modules.length) % initial.modules.length; setModule(initial.modules[next]!.id); dialog.current?.querySelector<HTMLButtonElement>(`#config-tab-${initial.modules[next]!.id}`)?.focus(); }
+      <header><div className="settings-icon"><SlidersHorizontal size={17} /></div><span><strong id="settings-title">{t("Settings")}</strong><small>{t(updateTab ? "Keep your desktop app up to date." : "Read and save the project .env configuration")}</small></span><button type="button" title={t("Close settings")} aria-label={t("Close settings")} disabled={saving} onClick={onClose}><X size={16} /></button></header>
+      {!updateTab && <div className="config-source"><code title={initial.envPath}>{initial.envPath}</code><span>{t(initial.pendingApply ? "The configuration file has changes waiting to be applied. Save to apply them." : "Changes apply automatically after saving, including to existing conversations.")}</span></div>}
+      <div className="config-tabs" role="tablist" aria-label={t("Configuration modules")}>{modules.map((item, index) => <button type="button" key={item.id} id={`config-tab-${item.id}`} role="tab" aria-selected={module === item.id} aria-controls={`config-panel-${item.id}`} tabIndex={module === item.id ? 0 : -1} onClick={() => setModule(item.id)} onKeyDown={(event) => {
+        if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) { event.preventDefault(); const next = event.key === "Home" ? 0 : event.key === "End" ? modules.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + modules.length) % modules.length; setModule(modules[next]!.id); dialog.current?.querySelector<HTMLButtonElement>(`#config-tab-${modules[next]!.id}`)?.focus(); }
       }}>{t(item.title)}</button>)}</div>
-      <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      {updateTab ? <><div className="desktop-updates-tab" role="tabpanel" id="config-panel-updates" aria-labelledby="config-tab-updates"><UpdateSettings /></div><footer><button type="button" onClick={onClose}>{t('Close updates')}</button></footer></> : <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <div className="config-form" role="tabpanel" id={`config-panel-${module}`} aria-labelledby={`config-tab-${module}`}><p className="config-module-description">{t(activeModule.description)}</p>
           {renderFields(basicFields)}
           {advancedFields.length > 0 && <details key={module} className="config-advanced"><summary>{t("Advanced")}</summary><p className="config-help">{t("Optional overrides. Leave unchanged to use the default configuration.")}</p><div className="config-advanced-fields">{renderFields(advancedFields)}</div></details>}
         </div>
         {error && <p className="config-error" role="alert">{error}</p>}
         <footer><button type="button" disabled={saving} onClick={onClose}>{t("Cancel")}</button><button type="submit" className="primary" disabled={saving}><Save size={14} />{saving ? t("Saving…") : t("Save configuration")}</button></footer>
-      </form>
+      </form>}
     </section>
   </div>;
 }

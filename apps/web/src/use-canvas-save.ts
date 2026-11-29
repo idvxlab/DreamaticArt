@@ -1,3 +1,4 @@
+import { isDesktopUpdate, registerUpdateFlush } from './update-state';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { saveCanvasState } from './api';
 import type { CanvasState } from './types';
@@ -30,6 +31,13 @@ export function useCanvasSave(state: CanvasState | undefined, dirty: boolean) {
     const timer = setTimeout(() => void persist(state), 650);
     return () => clearTimeout(timer);
   }, [state, dirty, persist]);
+  useEffect(() => { if (!isDesktopUpdate()) return; return registerUpdateFlush(async () => {
+    const current = latest.current;
+    if (current.dirty && current.state && current.state !== lastSaved.current) {
+      await save(current.state); lastSaved.current = current.state;
+    }
+    await Promise.all([...writes.values()]);
+  }); }, []);
   useEffect(() => {
     mounted.current = true;
     return () => {

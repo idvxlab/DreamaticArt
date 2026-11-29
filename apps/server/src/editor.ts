@@ -188,3 +188,5 @@ export async function recordEditorPlanningFailure(workspace: string, runId: stri
     record(journal, { ...input, status: cancelled ? 'cancelled' : 'failed', toolInvoked: false, attempt: 1, createdAt: new Date().toISOString(), completedAt: new Date().toISOString(), error: cancelled ? 'Editor planning was cancelled before image execution.' : 'Editor planning failed before image execution. Check the reasoning model settings and retry.' });
   });
 }
+
+export function editorTasksInProgress(): boolean { return active.size > 0 || writes.size > 0; }

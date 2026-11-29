@@ -28,7 +28,8 @@
     "desktop:test:ui": "node apps/desktop/test-ui.mjs",
     "release:mac": "node scripts/release.mjs",
     "release:win": "node scripts/release-win.mjs",
-    "precheck": "npm run build -w @dreamatic/project-data"
+    "precheck": "npm run build -w @dreamatic/project-data",
+    "release:manifest": "node scripts/update-manifest.mjs"
   },
   "devDependencies": {
     "electron": "44.5.1",

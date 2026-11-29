@@ -7,9 +7,10 @@ module.exports = {
   asar: true,
   electronDist: 'node_modules/electron/dist',
   extraResources: [{ from: '.desktop-runtime', to: 'runtime', filter: ['**/*', '!.downloads/**', '!**/.DS_Store'] }],
-  mac: { icon: '.desktop-runtime/Dreamatic.icns', target: [{ target: 'dmg', arch: ['arm64'] }], category: 'public.app-category.graphics-design', hardenedRuntime: true, identity: process.env.CSC_NAME || '-' },
+  mac: { icon: '.desktop-runtime/Dreamatic.icns', target: [{ target: 'dmg', arch: ['arm64'] }, { target: 'zip', arch: ['arm64'] }], category: 'public.app-category.graphics-design', hardenedRuntime: true, identity: process.env.CSC_NAME || '-', notarize: !!process.env.APPLE_API_KEY },
   dmg: { title: 'DreamaticArt', contents: [{ x: 150, y: 180 }, { x: 450, y: 180, type: 'link', path: '/Applications' }] },
   artifactName: '${productName}-${version}-mac-${arch}.${ext}',
+  publish: [{ provider: 'generic', url: 'https://www.dreamatic.art/api/releases/update/' }],
   npmRebuild: false,
   afterPack: async (context) => {
     // extraResources excludes node_modules by default. Explicitly copy the locked runtime
