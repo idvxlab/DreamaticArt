@@ -19,9 +19,9 @@ export function ProjectOverview({ run, workflow, assets, files, running, pending
   const summary = flat(workflow).filter(event => event.completion).at(-1)?.completion;
   const context = files.filter(file => file.category === 'context');
   const references = files.filter(file => file.category === 'references');
-  const images = assets.filter(asset => (asset.role === 'generated' || asset.role === 'edited' || (asset.role === 'other' && asset.path.includes('/artifacts/'))) && /^(png|jpe?g|webp|gif|svg)$/u.test(asset.kind));
+  const works = assets.filter(asset => (asset.role === 'generated' || asset.role === 'edited' || (asset.role === 'other' && asset.path.includes('/artifacts/'))) && /^(png|jpe?g|webp|gif|svg|mp4|webm|mov)$/u.test(asset.kind));
   const hasShowcase = Boolean(run?.showcasePath || (run?.presentation?.mode === 'html' && run.stages.build === 'completed'));
-  const empty = !running && !context.length && !images.length && !hasShowcase && (!run || run.status === 'draft');
+  const empty = !running && !context.length && !works.length && !hasShowcase && (!run || run.status === 'draft');
   const status: Record<string, string> = { draft: 'Draft', active: 'Working…', completed: 'Complete', complete: 'Complete', interrupted: 'Interrupted', waiting_for_user: 'Waiting for your answers', waiting_for_images: 'Waiting for image retry' };
   return <section className="project-overview">
     {empty ? <div className="overview-welcome"><svg viewBox="0 0 200 140" width="200" height="140" fill="none" aria-hidden="true"><ellipse cx="100" cy="73" rx="86" ry="48" stroke="currentColor" opacity=".16" transform="rotate(-18 100 73)" /><rect x="55" y="28" width="90" height="86" rx="10" fill="var(--panel)" stroke="currentColor" opacity=".65" /><path d="M72 86l19-24 16 17 12-12 11 19H72z" fill="var(--lime)" /><circle cx="119" cy="48" r="7" fill="var(--accent)" /><path d="M35 33v14m-7-7h14m118 53v14m-7-7h14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg><p className="eyebrow">{t('Start with an outcome')}</p><h1>{t('Turn a brief into a')}<br />{t('coherent design system.')}</h1><p>{t('Describe your idea in the conversation. Project context, references and works will appear as they are created.')}</p></div> : <>
@@ -42,11 +42,22 @@ export function ProjectOverview({ run, workflow, assets, files, running, pending
         {references.slice(0, 6).map(file => <button className="overview-link" key={file.id} onClick={() => onNavigate('references', file)}>{file.title}<ArrowUpRight size={14} /></button>)}
         <button className="overview-link" onClick={() => onNavigate('references')}>{t('View all references')} · {references.length}</button>
       </OverviewSection>}
-      {(images.length > 0 || hasShowcase) && <OverviewSection title={t('Generated works')} icon={<Image size={16} />}>
-        <div className="overview-images">{images.map(asset => <button key={asset.path} onClick={() => onNavigate('assets', files.find(file => `runs/${run?.id}/${file.path}` === asset.path))}>
-          <img src={assetUrl(asset.path)} alt={asset.label} loading="lazy" /><span>{asset.label}</span>
-        </button>)}{hasShowcase && <button className="overview-showcase-card" onClick={() => onNavigate('preview')} aria-label={t('Showcase Page')}>
-          <div className="overview-showcase-cover"><FileCode2 size={36} strokeWidth={1.5} /><small>HTML</small><ArrowUpRight size={16} /></div><span>{t('Showcase Page')}</span>
+      {(works.length > 0 || hasShowcase) && <OverviewSection title={t('Generated works')} icon={<Image size={16} />}>
+        <div className="overview-images">{works.map(asset => {
+          const isVideo = /^(mp4|webm|mov)$/u.test(asset.kind);
+          const open = () => onNavigate('assets', files.find(file => `runs/${run?.id}/${file.path}` === asset.path));
+          return <figure className={`overview-work-card ${isVideo ? 'overview-video-card' : 'overview-image-card'}`} key={asset.path}>
+            {isVideo
+              ? <div className="overview-work-preview"><video controls playsInline preload="metadata" src={assetUrl(asset.path)} poster={asset.posterPath ? assetUrl(asset.posterPath) : undefined} aria-label={asset.label} /></div>
+              : <button className="overview-work-preview" onClick={open} aria-label={`${t('Open asset')}: ${asset.label}`}><img src={assetUrl(asset.path)} alt={asset.label} loading="lazy" /></button>}
+            <figcaption><button className="overview-work-caption" onClick={open} aria-label={asset.label}>
+              <span className="overview-work-title" title={asset.label}>{asset.label}</span>
+              <small className="overview-work-type">{t(isVideo ? 'Video' : 'Image')}</small>
+            </button></figcaption>
+          </figure>;
+        })}{hasShowcase && <button className="overview-work-card overview-showcase-card" onClick={() => onNavigate('preview')} aria-label={t('Showcase Page')}>
+          <div className="overview-work-preview overview-showcase-cover"><FileCode2 size={36} strokeWidth={1.5} /><ArrowUpRight size={16} /></div>
+          <span className="overview-work-caption"><span className="overview-work-title">{t('Showcase Page')}</span><small className="overview-work-type">HTML</small></span>
         </button>}</div>
       </OverviewSection>}
       {(summary || (!running && ['completed', 'complete'].includes(run?.status ?? ''))) && <OverviewSection title={t('Run summary')} icon={<ClipboardList size={16} />}>

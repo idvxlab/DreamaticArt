@@ -1,4 +1,4 @@
-import { imageProgress } from "@dreamatic/project-data/workflow-progress";
+import { imageProgress, videoProgress } from "@dreamatic/project-data/workflow-progress";
 import { briefDesignScopes, designClassificationMessage } from "@dreamatic/project-data";
 import { indexedJsonl } from "./jsonl-index.js";
 import { readFile, readdir, stat } from "node:fs/promises";
@@ -36,6 +36,7 @@ export interface WorkflowEventView {
   agent?: string;
   updatedAt?: string;
   completion?: import("@dreamatic/project-data").CompletionSummary;
+  videoProgress?: import("@dreamatic/project-data/workflow-progress").VideoProgress;
   imageProgress?: import("@dreamatic/project-data/workflow-progress").ImageProgress;
 }
 
@@ -407,7 +408,7 @@ function lifecycleInvocations(records: Record<string, unknown>[], runId: string)
         invocation.output = compact(event.output, 1_200);
         if (at) invocation.updatedAt = at;
         const tool = typeof event.toolCallId === "string" ? tools.get(`${invocationId}:${event.toolCallId}`) : undefined;
-        if (tool?.status === "running") { tool.output = invocation.output; if (at) tool.updatedAt = at; const progress = imageProgress(tool.imageProgress, event); if (progress) tool.imageProgress = progress; }
+        if (tool?.status === "running") { tool.output = invocation.output; if (at) tool.updatedAt = at; const progress = imageProgress(tool.imageProgress, event); if (progress) tool.imageProgress = progress; const videos = videoProgress(tool.videoProgress, event); if (videos) tool.videoProgress = videos; }
       }
       continue;
     }

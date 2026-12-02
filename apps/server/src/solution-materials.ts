@@ -1,3 +1,4 @@
+import { inspectVideo, videoPoster } from './video-media.js';
 import { physicalRunFile } from '@dreamatic/project-data';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -24,6 +25,7 @@ interface MaterialFile {
   digest: string;
   kind: 'image' | 'video';
   size?: string;
+  posterFilename?: string; posterDigest?: string;
 }
 
 export interface MaterialSnapshot { directory: string; files: MaterialFile[] }
@@ -44,7 +46,7 @@ export function parseMaterialEdit(value: unknown): MaterialEdit {
 
 function describeMaterial(kind: string, data: Buffer): Pick<MaterialFile, 'kind' | 'extension' | 'size'> {
   const extension = kind.toLowerCase();
-  if (extension === 'mp4' && data.length >= 12 && data.toString('ascii', 4, 8) === 'ftyp') return { kind: 'video', extension };
+  if (['mp4','mov'].includes(extension) && data.length >= 12 && data.toString('ascii', 4, 8) === 'ftyp') return { kind: 'video', extension };
   if (extension === 'webm' && data.length >= 4 && data.readUInt32BE(0) === 0x1a45dfa3) return { kind: 'video', extension };
   const gif = extension === 'gif' && data.length >= 10 && /GIF8[79]a/u.test(data.toString('ascii', 0, 6));
   const detected = gif ? 'gif' : imageBytesKind(data);
@@ -75,7 +77,9 @@ export async function snapshotMaterials(workspace: string, parent: SolutionVersi
       if (edit.mode === 'replace' && media.kind !== (imageTarget ? 'image' : 'video')) throw new Error('Replacement materials must have the same type as the target.');
       const filename = `${files.length + 1}.${media.extension}`;
       await writeFile(join(folder, filename), data, { flag: 'wx' });
-      files.push({ ...media, filename, title: file.title.replace(/[\r\n]+/gu, ' '), digest: digest(data) });
+      let poster: {posterFilename?:string;posterDigest?:string} = {};
+      if (media.kind === 'video' && file.posterId) { const cover=await projectFileContent(workspace,parent.runId,file.posterId); if (!imageBytesKind(cover.data)) throw new Error('Invalid video cover'); const posterFilename=`${files.length+1}-poster.jpg`;await writeFile(join(folder,posterFilename),cover.data);poster={posterFilename,posterDigest:digest(cover.data)}; }
+      files.push({ ...media, ...poster, filename, title: file.title.replace(/[\r\n]+/gu, ' '), digest: digest(data) });
     }
     return { directory: basename(folder), files };
   } catch (error) {
@@ -119,7 +123,7 @@ export async function buildMaterialRevision(options: {
     await writeFile(join(staging, asset.path), bytes);
     const kind = asset.title === undefined ? 'image' : 'video';
     generated[asset.id] = { path: asset.path, digest: digest(bytes), kind };
-    if (asset.title !== undefined) videoTitles[asset.id] = asset.title;
+    if (asset.title !== undefined) { videoTitles[asset.id] = asset.title; const old = parent.videos?.find(v=>v.id===asset.id); if (old?.posterPath) { await writeFile(join(staging,old.posterPath),await read(old.posterPath)); generated[asset.id]!.posterPath=old.posterPath; generated[asset.id]!.posterDigest=parent.files[old.posterPath]!; } }
   }
 
   const materialIds: string[] = [];
@@ -132,8 +136,9 @@ export async function buildMaterialRevision(options: {
     const path = `artifacts/${id}-${file.digest.slice(0, 12)}.${file.extension}`;
     await writeFile(join(staging, path), bytes);
     generated[id] = { path, digest: file.digest, kind: file.kind };
+    if (file.posterFilename) { if (!/^\d+-poster\.jpg$/.test(file.posterFilename)) throw new Error('Invalid poster snapshot'); const poster=await readFile(await physicalRunFile(folder,file.posterFilename));if (digest(poster)!==file.posterDigest) throw new Error('Saved video cover changed');const posterPath=`artifacts/${id}-${file.digest.slice(0,12)}-poster.jpg`;await writeFile(join(staging,posterPath),poster);generated[id]!.posterPath=posterPath;generated[id]!.posterDigest=file.posterDigest!; }
     materialIds.push(id);
-    if (file.kind === 'video') videoTitles[id] = file.title;
+    if (file.kind === 'video') { videoTitles[id] = file.title; designText = designText.replace(new RegExp(`^## Video: ${id}[ \\t]*\\r?\\n[\\s\\S]*?(?=^## |$(?![\\s\\S]))`, 'gm'), ''); }
     else if (edit.mode === 'replace') {
       const section = new RegExp(`^## Image: ${id}[ \\t]*\\r?\\n[\\s\\S]*?(?=^## |$(?![\\s\\S]))`, 'gmu');
       designText = designText.replace(section, () => imageSection(id, file));
@@ -141,6 +146,12 @@ export async function buildMaterialRevision(options: {
       designText = `${designText.trimEnd()}\n\n${imageSection(id, file)}`;
     }
     report({ actor: 'system', label: edit.mode === 'replace' ? 'Replace material' : 'Add material', state: 'completed', detail: file.title });
+  }
+  for (const [id, asset] of Object.entries(generated)) if (asset.kind === 'video' && !asset.posterPath) {
+    asset.metadata = await inspectVideo(join(staging,asset.path),signal);
+    asset.posterPath = `artifacts/${id}-${asset.digest.slice(0,12)}-poster.jpg`;
+    await videoPoster(join(staging,asset.path),join(staging,asset.posterPath),0,signal);
+    asset.posterDigest = digest(await readFile(join(staging,asset.posterPath)));
   }
   designText = includeVersionVideos(designText, videoTitles);
   const requestedSection = edit.section ?? originalTarget?.section;

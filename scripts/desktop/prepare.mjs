@@ -31,6 +31,8 @@ manifest.workspaces = ['apps/server', 'apps/web', 'apps/cli', 'packages/project-
 await writeFile(join(stage, 'package.json'), JSON.stringify(manifest, null, 2));
 await run('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--workspace=@dreamatic/server', '--workspace=@dreamatic/project-data', '--workspace=@dreamatic/cli', '--include-workspace-root=false']);
 await mkdir(join(stage, 'bin'), { recursive: true });
+// Validate platform media binaries even though dependency install scripts are disabled.
+await run(process.execPath, ['-e', "for (const name of ['@ffmpeg-installer/ffmpeg','@ffprobe-installer/ffprobe']) require('node:child_process').execFileSync(require(name).path, ['-version'], { stdio: 'ignore' });"]);
 const nodeVersion = 'v24.14.0';
 const archive = `node-${nodeVersion}-darwin-arm64.tar.gz`;
 const cache = join(stage, '.downloads');

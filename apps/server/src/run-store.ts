@@ -11,6 +11,7 @@ export type TimelineKind = "thought" | "tool" | "result" | "error";
 
 export interface AssetView {
   path: string;
+  posterPath?: string;
   kind: string;
   role: "reference" | "generated" | "edited" | "showcase" | "other";
   size: number;
@@ -274,18 +275,43 @@ async function pageResourceCopies(runDir: string): Promise<Map<string, string>> 
   return copies;
 }
 
+/** Generated video covers are auxiliary files, not independent design works. */
+async function generatedVideoAssets(runDir: string) {
+  const videos = new Map<string, { posterPath?: string; title?: string }>();
+  const posters = new Set<string>();
+  try {
+    const generated = record(JSON.parse(await readFile(join(runDir, 'artifacts/generated.json'), 'utf8')));
+    for (const value of Object.values(generated)) {
+      const asset = record(value);
+      if (asset.kind !== 'video' || typeof asset.path !== 'string' || !/^artifacts\/[\w-]+\.(mp4|webm|mov)$/i.test(asset.path)) continue;
+      const poster = typeof asset.posterPath === 'string' && /^artifacts\/[\w-]+\.(jpg|jpeg|png|webp)$/i.test(asset.posterPath) ? asset.posterPath : undefined;
+      if (!await stat(join(runDir, asset.path)).then(s=>s.isFile()).catch(()=>false)) continue;
+      const posterPath = poster && await stat(join(runDir,poster)).then(s=>s.isFile()).catch(()=>false) ? poster : undefined;
+      videos.set(asset.path, { ...(posterPath ? {posterPath} : {}), ...(typeof asset.title === 'string' ? {title:asset.title} : {}) });
+      if (posterPath) posters.add(posterPath);
+    }
+  } catch { /* Historical projects may not have a generated-media manifest. */ }
+  return {videos,posters};
+}
+
 export async function assetInventory(workspaceDir: string, runId?: string): Promise<AssetView[]> {
   const root = runId ? join(workspaceDir, "runs", runId) : join(workspaceDir, "runs");
   const result: AssetView[] = [];
   const files = await walk(root), existingFiles = new Set(files);
+  const videoAssets = new Map<string, Promise<Awaited<ReturnType<typeof generatedVideoAssets>>>>();
   const resourceCopies = new Map<string, Promise<Map<string, string>>>();
   for (const path of files) {
-    if (!/\.(png|jpe?g|webp|gif|svg|html|mp4|webm|glb|gltf)$/i.test(path)) continue;
+    if (!/\.(png|jpe?g|webp|gif|svg|html|mp4|webm|mov|glb|gltf)$/i.test(path)) continue;
     const workspacePath = relative(workspaceDir, path).replaceAll("\\", "/");
     const resolvedRunId = runId ?? runIdFromPath(workspaceDir, path);
+    let videoInfo: {posterPath?:string;title?:string}|undefined;
     if (resolvedRunId) {
       const runDir = join(workspaceDir, "runs", resolvedRunId);
       const runPath = relative(runDir, path).replaceAll("\\", "/");
+      if (!videoAssets.has(resolvedRunId)) videoAssets.set(resolvedRunId,generatedVideoAssets(runDir));
+      const media=await videoAssets.get(resolvedRunId)!;
+      if (media.posters.has(runPath)) continue;
+      videoInfo=media.videos.get(runPath);
       if (runPath.startsWith("plan/html/") || runPath.startsWith(".performance/")) continue;
       if (!resourceCopies.has(resolvedRunId)) resourceCopies.set(resolvedRunId, pageResourceCopies(runDir));
       const source = (await resourceCopies.get(resolvedRunId)!).get(runPath);
@@ -303,7 +329,8 @@ export async function assetInventory(workspaceDir: string, runId?: string): Prom
       size: info.size,
       modifiedAt: info.mtime.toISOString(),
       ...(resolvedRunId ? { runId: resolvedRunId } : {}),
-      label: assetLabel(path),
+      label: videoInfo?.title ?? assetLabel(path),
+      ...(videoInfo?.posterPath ? {posterPath:`runs/${resolvedRunId}/${videoInfo.posterPath}`} : {}),
     });
   }
   return result.sort((a, b) => a.modifiedAt.localeCompare(b.modifiedAt));

@@ -1,3 +1,4 @@
+import { VideoEditControls } from './VideoEditControls';
 import { SolutionProgress } from './SolutionProgress';
 import { PROMPT_MIN_SIZE, canvasConnectionIssue, normalizeCanvasEdges, validCanvasConnection } from '@dreamatic/project-data/canvas-graph';
 import { useCanvasHistory } from '../use-canvas-history';
@@ -319,7 +320,7 @@ export function Canvas({ files, run, visible, addRequest, onSelectFile, onSelect
     const board = history.current.current;
     const issue = canvasConnectionIssue(board.elements, board.edges.filter(edge => edge.id !== edgeId), source, target);
     if (issue) {
-      setNotice({ incompatible: 'Connect an image or solution to a prompt.', duplicate: 'These cards are already connected.', cycle: 'This connection would create a loop.' }[issue]);
+      setNotice({ incompatible: 'Connect an image, video or solution to a prompt.', duplicate: 'These cards are already connected.', cycle: 'This connection would create a loop.' }[issue]);
       return;
     }
     setNotice(undefined);
@@ -434,9 +435,9 @@ export function Canvas({ files, run, visible, addRequest, onSelectFile, onSelect
     if (!run || submitting.current.has(item.id)) return;
     const command = promptCommand(item.text ?? '');
     if (command.solutionOnly || !command.prompt || command.error) return;
-    const inputs = history.current.current.edges.filter(edge => edge.target === item.id).map(edge => elements.find(node => node.id === edge.source)).filter((node): node is CanvasElementState => Boolean(node?.kind === 'image')).map(node => ({ ...node, fileId: node.fileId ?? mediaFile(node)?.id })).filter(node => Boolean(node.fileId));
+    const inputs = history.current.current.edges.filter(edge => edge.target === item.id).map(edge => elements.find(node => node.id === edge.source)).filter((node): node is CanvasElementState => Boolean(node?.kind === 'image' || node?.kind === 'video')).map(node => ({ ...node, fileId: node.fileId ?? mediaFile(node)?.id })).filter(node => Boolean(node.fileId));
     if (incoming(item).some(node => node.kind === 'solution')) return;
-    if (!inputs.length) { setNotice('Connect at least one project image to this prompt.'); return; }
+    if (!inputs.length) { setNotice('Connect at least one project image or video to this prompt.'); return; }
     const id = crypto.randomUUID(); submitting.current.add(item.id);
     setElements(current => current.map(node => node.id === item.id ? { ...node, taskId: id } : node)); setDirty(true);
     setTasks(current => [...current, { id, source: 'canvas', prompt: command.prompt, originalPrompt: item.text?.trim(), inputIds: inputs.map(node => node.fileId!), status: 'submitted', attempt: 1, createdAt: new Date().toISOString(), promptNodeId: item.id }]);
@@ -467,7 +468,7 @@ export function Canvas({ files, run, visible, addRequest, onSelectFile, onSelect
           const h = historyRef.current, board = h.current.current;
           const prompt = board.elements.find(node => node.kind === 'prompt' && node.id === task.promptNodeId && (node.taskId === task.id || (!node.taskId && received.find(entry => entry.promptNodeId === node.id)?.id === task.id)));
           if (!prompt || board.elements.some(node => node.outputTaskId === task.id)) continue;
-          const output: CanvasElementState = { id: `editor-output-${task.id}`, kind: 'image', fileId: task.output.id, outputTaskId: task.id, text: task.output.title, x: prompt.x + prompt.width + 100, y: prompt.y, width: 360, height: 280 };
+          const output: CanvasElementState = { id: `editor-output-${task.id}`, kind: mediaKind(task.output) ?? 'image', fileId: task.output.id, outputTaskId: task.id, text: task.output.title, x: prompt.x + prompt.width + 100, y: prompt.y, width: 360, height: 280 };
           if (!validCanvasConnection([...board.elements, output], board.edges, prompt.id, output.id)) continue;
           measured.current.add(output.id);
           h.begin(); h.setElements([...board.elements, output]); h.setEdges([...board.edges, { id: `editor-edge-${task.id}`, source: prompt.id, target: output.id }]); h.end();
@@ -496,7 +497,7 @@ export function Canvas({ files, run, visible, addRequest, onSelectFile, onSelect
           : (item.kind === 'image' || item.kind === 'video') && source(item) ? <figure key={item.id} data-element-id={item.id} className={`canvas-artboard canvas-media ${selectedIds.includes(item.id) ? 'selected' : ''}`} style={{ left: item.x, top: item.y, width: item.width, height: item.height }} onPointerDown={event => beginElement(event, item)}>
             <div>{item.kind === 'video' ? <video src={source(item)} controls preload="metadata" onPointerDown={event => { event.stopPropagation(); choose(item, event.shiftKey); }} onLoadedMetadata={event => metadata(item, event.currentTarget.videoWidth, event.currentTarget.videoHeight, event.currentTarget)} onError={() => setNotice('This media could not be loaded. The original file may be missing or unsupported.')} /> : <img draggable={false} src={source(item)} alt={mediaFile(item)?.title ?? item.text ?? item.assetPath?.split('/').at(-1) ?? ''} onLoad={event => metadata(item, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight, event.currentTarget)} onError={() => setNotice('This media could not be loaded. The original file may be missing or unsupported.')} />}</div>
             {ports(item)}
-            <figcaption><span><strong>{mediaFile(item)?.title ?? item.text ?? item.assetPath?.split('/').at(-1)}</strong><small>{t(item.kind === 'video' ? 'Video file' : 'Image file')}</small></span>{run && mediaFile(item) && !mediaFile(item)?.versionId && <MediaRename runId={run.id} file={mediaFile(item)!} onRenamed={onRenamed} onAddResult={file => add(file)} />}<a aria-label={t('Open asset')} href={source(item)} target="_blank" rel="noreferrer" onPointerDown={event => event.stopPropagation()}><ExternalLink size={13} /></a>{item.kind === 'image' && <button type="button" className="canvas-media-delete" aria-label={t('Remove image from canvas')} title={t('Remove image from canvas')} onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); removeElement(item.id); }}><Trash2 size={24} /></button>}</figcaption>
+            <figcaption><span><strong>{mediaFile(item)?.title ?? item.text ?? item.assetPath?.split('/').at(-1)}</strong><small>{t(item.kind === 'video' ? 'Video file' : 'Image file')}</small></span>{run && mediaFile(item) && !mediaFile(item)?.versionId && <MediaRename runId={run.id} file={mediaFile(item)!} onRenamed={onRenamed} onAddResult={file => add(file)} />}<a aria-label={t('Open asset')} href={source(item)} target="_blank" rel="noreferrer" onPointerDown={event => event.stopPropagation()}><ExternalLink size={13} /></a>{<button type="button" className="canvas-media-delete" aria-label={t(item.kind === 'video' ? 'Remove video from canvas' : 'Remove image from canvas')} title={t(item.kind === 'video' ? 'Remove video from canvas' : 'Remove image from canvas')} onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); removeElement(item.id); }}><Trash2 size={24} /></button>}</figcaption>
             {selectedIds.includes(item.id) && <button className="canvas-resize-handle" aria-label={t('Resize selected media')} onPointerDown={event => beginElement(event, item, true)} onKeyDown={event => { if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); measured.current.delete(item.id); const factor = ['ArrowLeft', 'ArrowDown'].includes(event.key) ? .9 : 1.1; if (item.width * factor >= 120 && item.height * factor >= 100 && Math.max(item.width, item.height) * factor <= 2400) { setElements(current => current.map(entry => entry.id === item.id ? { ...entry, width: entry.width * factor, height: entry.height * factor } : entry)); setDirty(true); } }} />}
           </figure>
           : item.kind === 'solution' ? (() => {
@@ -513,7 +514,7 @@ export function Canvas({ files, run, visible, addRequest, onSelectFile, onSelect
           })()
           : item.kind === 'prompt' ? (() => {
             const inputs = incoming(item);
-            const imageInputs = inputs.filter(node => node.kind === 'image');
+            const imageInputs = inputs.filter(node => node.kind === 'image' || node.kind === 'video');
             const versionInputs = inputs.filter(node => node.kind === 'solution');
             const mediaInputs = inputs.filter(node => node.kind === 'image' || node.kind === 'video');
             const mixed = mediaInputs.length > 0 && versionInputs.length > 0;
@@ -522,7 +523,7 @@ export function Canvas({ files, run, visible, addRequest, onSelectFile, onSelect
               return file ? [[file.id, file] as const] : [];
             })).values()];
             const invalidMaterial = materialFiles.length !== new Set(mediaInputs.map(node => node.fileId ?? mediaFile(node)?.id ?? node.id)).size ||
-              materialFiles.some(file => !/^(png|jpe?g|webp|gif|mp4|webm)$/iu.test(file.kind));
+              materialFiles.some(file => !/^(png|jpe?g|webp|gif|mp4|webm|mov)$/iu.test(file.kind));
             const sources = solutionInputs(item);
             const missing = versionInputs.some(node => !sources.some(version => version.id === node.versionId));
             const inputFiles = [...new Set(imageInputs.flatMap(node => {
@@ -597,10 +598,10 @@ export function Canvas({ files, run, visible, addRequest, onSelectFile, onSelect
             const identity = !hasDraft && savedSolution?.materialEdit
               ? savedSolution.materialEdit.mode === 'replace' ? 'Replace material' : 'Integrate materials'
               : mixed ? materialMode === 'replace' ? 'Replace material' : 'Integrate materials'
-              : hasDraft && !hasSolution ? 'Edit images'
+              : hasDraft && !hasSolution ? (mediaInputs.some(node => node.kind === 'video') ? 'Edit media' : 'Edit images')
               : operation ? solutionOperationLabel(operation)
               : hasSolution && hasDraft ? 'Operation to confirm'
-              : hasSolution ? 'Solution prompt' : task ? 'Edit images' : 'Prompt';
+              : hasSolution ? 'Solution prompt' : task ? (mediaInputs.some(node => node.kind === 'video') ? 'Edit media' : 'Edit images') : 'Prompt';
             const count = hasDraft ? (resolution.countKnown ? resolution.outputCount : undefined) : savedSolution?.outputCount;
             const target = hasDraft ? resolution.replacement : savedSolution?.replacement;
             const title = identity === 'Split solution' && count && count >= 2 && count <= 4
@@ -614,24 +615,25 @@ export function Canvas({ files, run, visible, addRequest, onSelectFile, onSelect
                 <div className="prompt-card-heading"><span className="agent-sigil"><MessageSquareText size={15} aria-hidden="true" /></span>
                   <div className="prompt-card-identity">
                     <strong title={title}>{title}</strong>
-                    {(summary || (identity === 'Replace image' && target)) && <small title={[identity === 'Replace image' ? target : undefined, summary].filter(Boolean).join(' — ')}>
-                      {[identity === 'Replace image' ? target : undefined, summary].filter(Boolean).join(' — ')}
+                    {(summary || (identity === 'Replace material' && target)) && <small title={[identity === 'Replace material' ? target : undefined, summary].filter(Boolean).join(' — ')}>
+                      {[identity === 'Replace material' ? target : undefined, summary].filter(Boolean).join(' — ')}
                     </small>}
                   </div>
                 </div>
                 <button aria-label={t('Delete prompt')} onClick={() => removeElement(item.id)}><X size={15} /></button>
               </header>
               <PromptDialogue tasks={transcript} versions={versions} files={currentFiles} runId={run?.id} latestId={task?.id}>
-                {!inputs.length && <small>{t('Connect an image or solution to a prompt.')}</small>}
+                {!inputs.length && <small>{t('Connect an image, video or solution to a prompt.')}</small>}
                 {mixed && <>
                   {!materialVersion && <small role="status">{t('Connect one solution to edit its materials.')}</small>}
                   {invalidMaterial && <small role="status">{t('Use PNG, JPEG, WebP, GIF, MP4 or WebM materials.')}</small>}
                   {materialFiles.length > 8 && <small role="status">{t('Connect up to eight materials.')}</small>}
                   <MaterialPrompt item={item} version={materialVersion} files={materialFiles} busy={busy} update={fields => updateSolutionPrompt(item, fields)} />
                 </>}
-                {!mixed && mediaInputs.length > imageInputs.length && <small role="status">{t('Connect a solution to use a video in its showcase.')}</small>}
+
                 {missing && <small role="status">{t('A connected solution version is unavailable.')}</small>}
-                {!mixed && inputFiles.length > 0 && <small className="canvas-prompt-inputs" aria-label={t('Input images')}>{inputFiles.map((id, index) => <span key={id}>{t('Image')} {index + 1}: {currentFiles.find(file => file.id === id)?.title ?? id}</span>)}</small>}
+                {!hasSolution && mediaInputs.length === 1 && mediaInputs[0]?.kind === 'video' && <VideoEditControls busy={busy} onPrompt={text => updateSolutionPrompt(item, {text})} />}
+                {!mixed && inputFiles.length > 0 && <small className="canvas-prompt-inputs" aria-label={t('Input images')}>{inputFiles.map((id, index) => <span key={id}>{t(/^(mp4|webm|mov)$/.test(currentFiles.find(file => file.id === id)?.kind ?? '') ? 'Video' : 'Image')} {index + 1}: {currentFiles.find(file => file.id === id)?.title ?? id}</span>)}</small>}
                 {hasSolution && !mixed && <SolutionPrompt item={draft} resolution={{ ...resolution, choices: currentCheck?.pending ? [] : resolution.choices }} sources={sources} busy={busy} update={fields => updateSolutionPrompt(item, fields)} moveInput={index => moveSolutionInput(item, index)} />}
               </PromptDialogue>
               <footer className="composer-wrap">

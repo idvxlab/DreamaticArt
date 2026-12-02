@@ -33,3 +33,30 @@ export function imageProgress(previous: ImageProgress | undefined, event: Record
   if (!result || typeof result.ok !== 'boolean' || typeof event.imageId !== 'string') return { total: event.total, items: previous?.items ?? {} };
   return { total: event.total, items: { ...previous?.items, [event.imageId]: clean(result) } };
 }
+
+export interface VideoProgressItem {
+  state: 'queued' | 'submitting' | 'running' | 'downloading' | 'saved' | 'failed' | 'cancelled' | 'interrupted' | 'unknown';
+  label?: string;
+  progress?: number;
+  startedAt?: string;
+  durationMs?: number;
+}
+export interface VideoProgress { total: number; items: Record<string, VideoProgressItem> }
+/** Accept only operational status and provider percentages, never estimated progress. */
+export function videoProgress(previous: VideoProgress | undefined, event: Record<string, unknown>): VideoProgress | undefined {
+  if (!Number.isSafeInteger(event.videoTotal) || Number(event.videoTotal) < 1 || !event.videoItems || typeof event.videoItems !== 'object' || Array.isArray(event.videoItems)) return previous;
+  const items: Record<string, VideoProgressItem> = {};
+  for (const [id, value] of Object.entries(event.videoItems)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const raw = value as Record<string, unknown>;
+    if (!['queued','submitting','running','downloading','saved','failed','cancelled','interrupted','unknown'].includes(String(raw.state))) continue;
+    items[id] = {
+      state: raw.state as VideoProgressItem['state'],
+      ...(typeof raw.label === 'string' ? {label: raw.label.slice(0,120)} : {}),
+      ...(typeof raw.progress === 'number' && Number.isFinite(raw.progress) && raw.progress >= 0 && raw.progress <= 100 ? {progress: raw.progress} : {}),
+      ...(typeof raw.startedAt === 'string' && Number.isFinite(Date.parse(raw.startedAt)) ? {startedAt: raw.startedAt} : {}),
+      ...(typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs) && raw.durationMs >= 0 ? {durationMs: raw.durationMs} : {}),
+    };
+  }
+  return {total: Number(event.videoTotal), items};
+}

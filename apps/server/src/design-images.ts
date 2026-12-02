@@ -14,6 +14,6 @@ export function plannedImages(markdown: string): PlannedImage[] {
     const prompt = field('Prompt'); if (!prompt) throw new Error(`Missing prompt: ${m[1]}`);
     return { id: m[1]!, introduction: field('Introduction'), size, prompt };
   });
-  if (!images.length || new Set(images.map(i => i.id)).size !== images.length) throw new Error('Design must contain distinct valid Image sections');
+  if ((!images.length && !/^## Video: /m.test(markdown) && !/^## Showcase videos\s*$/m.test(markdown)) || new Set(images.map(i => i.id)).size !== images.length) throw new Error('Design must contain distinct valid Image sections');
   return images;
 }

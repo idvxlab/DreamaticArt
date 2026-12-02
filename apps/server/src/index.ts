@@ -603,12 +603,17 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         if (preview) { response.writeHead(302, { Location: preview.url }); response.end(); return; }
       }
       const info = await stat(path);
-      response.writeHead(200, {
+      const video = /\.(mp4|webm|mov)$/i.test(path);
+      const range = video && request.headers.range ? mediaRange(request.headers.range, info.size) : undefined;
+      if (video && request.headers.range && !range) { response.writeHead(416, { 'Content-Range': `bytes */${info.size}`, 'Accept-Ranges': 'bytes' }); response.end(); return; }
+      response.writeHead(range ? 206 : 200, {
         "Content-Type": CONTENT_TYPES.get(extname(path).toLowerCase()) ?? "application/octet-stream",
-        "Content-Length": info.size,
+        "Content-Length": range ? range.end - range.start + 1 : info.size,
+        ...(video ? { 'Accept-Ranges': 'bytes' } : {}),
+        ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${info.size}` } : {}),
         ...([".html", ".svg"].includes(extname(path).toLowerCase()) ? { "Content-Security-Policy": "script-src 'none'; object-src 'none'; form-action 'none'" } : {}),
       });
-      createReadStream(path).pipe(response);
+      createReadStream(path, range ? {start:range.start,end:range.end} : {}).pipe(response);
       return;
     }
 

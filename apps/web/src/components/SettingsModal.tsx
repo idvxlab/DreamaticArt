@@ -1,3 +1,4 @@
+import { imageEndpoints, imageEndpointUpdates } from '@dreamatic/project-data/image-endpoints';
 import { UpdateSettings } from './Updates';
 import { isDesktopUpdate, registerUpdateFlush } from '../update-state';
 import { useI18n } from "../i18n";
@@ -10,6 +11,8 @@ export function SettingsModal({ initial, onClose, onSave }: SettingsModalProps) 
   const [values, setValues] = useState(initial.values);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [module, setModule] = useState(initial.modules[0]!.id);
+  const [endpointsReset, setEndpointsReset] = useState(false);
+  const effectiveImageEndpoints=imageEndpoints(values);
   const [saving, setSaving] = useState(false), [error, setError] = useState<string>();
   const modules = isDesktopUpdate() ? [...initial.modules, { id: 'updates', title: 'System updates', description: '' }] : initial.modules;
   const updateTab = module === 'updates';
@@ -31,6 +34,7 @@ export function SettingsModal({ initial, onClose, onSave }: SettingsModalProps) 
   const fields = initial.fields.filter((field) => field.module === module);
   const activeModule = modules.find((item) => item.id === module)!;
   const basicKeysByModule: Record<string, string[]> = {
+    video: ["DREAMATIC_VIDEO_ENABLED", "DREAMATIC_VIDEO_PROVIDER", "DREAMATIC_VIDEO_BASE_URL", "DREAMATIC_VIDEO_API_KEY", "DREAMATIC_VIDEO_MODEL", "DREAMATIC_VIDEO_DEFAULT_DURATION", "DREAMATIC_VIDEO_DEFAULT_RATIO", "DREAMATIC_VIDEO_DEFAULT_RESOLUTION"],
     reasoning: ["DREAMATIC_PROVIDER_TYPE", "DREAMATIC_BASE_URL", "DREAMATIC_API_KEY", "DREAMATIC_MODEL"],
     image: ["DREAMATIC_IMAGE_BASE_URL", "DREAMATIC_IMAGE_API_KEY", "DREAMATIC_IMAGE_MODEL", "DREAMATIC_IMAGE_DEFAULT_SIZE", "DREAMATIC_IMAGE_EDIT_ENABLED", "DREAMATIC_IMAGE_EDIT_MODEL"],
     system: ["DREAMATIC_SITE_URL", "DREAMATIC_WORKSPACE", "DREAMATIC_PREVENT_IDLE_SLEEP"],
@@ -39,7 +43,12 @@ export function SettingsModal({ initial, onClose, onSave }: SettingsModalProps) 
   const basicFields = fields.filter(field => !basicKeys || basicKeys.includes(field.key));
   const advancedFields = fields.filter(field => basicKeys && !basicKeys.includes(field.key));
   const renderFields = (selected: RuntimeConfig["fields"]) => selected.map((field) => { const secret = field.type === "secret", value = (secret ? secrets[field.key] : values[field.key]) ?? "";
-            const update = (next: string) => secret ? setSecrets((current) => ({ ...current, [field.key]: next })) : setValues((current) => ({ ...current, [field.key]: next }));
+            const update = (next: string) => {
+              if(secret) {setSecrets(current=>({...current,[field.key]:next}));return;}
+              const patch=imageEndpointUpdates(values,{[field.key]:next});
+              if(Object.keys(patch).some(key=>key !== field.key))setEndpointsReset(true);
+              setValues(current=>({...current,...patch}));
+            };
             return <label key={field.key}><span>{t(field.label)}{secret && <em>{initial.secretConfigured[field.key] ? t("Configured; leave blank to keep") : t("Not configured separately")}</em>}{field.restartRequired && <em>{t("Restart required")}</em>}</span><code className="config-env-key">{field.key}</code>
               {field.options ? <select aria-label={t(field.label)} value={value} disabled={saving} onChange={(event) => update(event.target.value)}>{(field.options.includes(value) ? field.options : [value, ...field.options]).map((option) => <option key={option} value={option}>{t(option) || t("Automatic / default")}</option>)}</select> : <input aria-label={t(field.label)} type={secret ? "password" : field.type === "number" ? "number" : "text"} value={value} disabled={saving} min={field.min} max={field.max} step={field.type === "number" ? 1 : undefined} placeholder={secret ? t("Leave blank to keep the current key") : field.example} autoComplete={secret ? "new-password" : "off"} onChange={(event) => update(event.target.value)} />}
               <small className="config-example">{t("Example:")} <code>{field.example}</code></small>{field.description && <small className="config-help">{t(field.description)}</small>}
@@ -58,6 +67,21 @@ export function SettingsModal({ initial, onClose, onSave }: SettingsModalProps) 
       {updateTab ? <><div className="desktop-updates-tab" role="tabpanel" id="config-panel-updates" aria-labelledby="config-tab-updates"><UpdateSettings /></div><footer><button type="button" onClick={onClose}>{t('Close updates')}</button></footer></> : <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <div className="config-form" role="tabpanel" id={`config-panel-${module}`} aria-labelledby={`config-tab-${module}`}><p className="config-module-description">{t(activeModule.description)}</p>
           {renderFields(basicFields)}
+          {module === 'image' && <section className="config-image-endpoints" aria-label={t('Effective image endpoints')}>
+            <strong>{t('Effective image endpoints')}</strong>
+            <p>{t('These are the addresses used for image requests. Custom endpoints override the base URL.')}</p>
+            {endpointsReset && <p role="status">{t('Standard endpoints from the previous base URL were reset to automatic.')}</p>}
+            {(['generation','edit'] as const).filter(kind=>kind === 'generation' || values.DREAMATIC_IMAGE_EDIT_ENABLED !== 'false').map(kind=>{
+              const endpoint=effectiveImageEndpoints[kind];
+              const key=kind === 'generation' ? 'DREAMATIC_IMAGE_GENERATION_ENDPOINT' : 'DREAMATIC_IMAGE_EDIT_ENDPOINT';
+              return <div className="config-endpoint-row" key={kind}>
+                <span>{t(kind === 'generation' ? 'Generation endpoint' : 'Edit endpoint')}<em>{t(endpoint.custom ? 'Custom endpoint' : 'Automatic endpoint')}</em></span>
+                <code>{endpoint.url}</code>
+                {endpoint.crossOrigin && <p className="config-endpoint-warning" role="alert">{t('This endpoint belongs to a different service than the base URL. Your image API key will be sent to this endpoint. Check the address before generating.')}</p>}
+                {endpoint.custom && <button type="button" disabled={saving} onClick={()=>setValues(current=>({...current,[key]:''}))}>{t('Use automatic endpoint')}</button>}
+              </div>;
+            })}
+          </section>}
           {advancedFields.length > 0 && <details key={module} className="config-advanced"><summary>{t("Advanced")}</summary><p className="config-help">{t("Optional overrides. Leave unchanged to use the default configuration.")}</p><div className="config-advanced-fields">{renderFields(advancedFields)}</div></details>}
         </div>
         {error && <p className="config-error" role="alert">{error}</p>}

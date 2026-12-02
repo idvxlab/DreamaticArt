@@ -1,3 +1,4 @@
+import { VideoGenerationProgress } from './VideoGenerationProgress';
 import { useEffect, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { useI18n } from '../i18n';
@@ -10,6 +11,7 @@ export function RunStatus({ workflow, running, pending, showImages = true }: { w
   const flat = workflow.flatMap(event => [event, ...(event.children ?? [])]);
   const current = flat.filter(event => event.status === 'running').at(-1);
   const batches = flat.filter(event => event.imageProgress);
+  const videoNode = flat.filter(event => event.videoProgress).at(-1);
   const batchNode = batches.at(-1);
   const batch = batchNode?.imageProgress;
   const generating = Boolean(running && batchNode?.status === 'running');
@@ -30,13 +32,14 @@ export function RunStatus({ workflow, running, pending, showImages = true }: { w
   const age = stamp ? Math.max(0, Math.floor((now - Date.parse(stamp)) / 1000)) : undefined;
   const elapsed = current?.at ? Math.max(0, Math.floor((now - Date.parse(current.at)) / 1000)) : undefined;
   const milestone = flat.filter(event => event.kind === 'milestone' && event.status === 'completed').at(-1);
-  if (!running && (!showImages || !images.length)) return null;
+  if (!running && !videoNode && (!showImages || !images.length)) return null;
   return <section className="run-status" aria-label={t('Run status')}>
     {running && <><div className="run-status-heading"><LoaderCircle size={14} className="spin" /><strong>{current ? `${current.actor} · ${t(current.label)}` : t(pending ?? 'Working…')}</strong></div>
       <p className="run-status-detail" role="status" aria-live="polite">{generating && items.some(item => item.state) ? t('Creating your design images') : current?.output || current?.detail || t(pending ?? 'Waiting for an execution update…')}</p>
       <small>{Number.isFinite(elapsed) && <span>{t('Current step')}: {elapsed}s</span>}{Number.isFinite(age) && <span>{t('Last status update')}: {age}s {t('ago')}</span>}</small>
       {milestone && <p className="run-status-milestone">{t('Latest milestone')}: {t(milestone.label)}</p>}
     </>}
+    {videoNode?.videoProgress && <VideoGenerationProgress batch={videoNode.videoProgress} now={now} />}
     {generating && batch && <div className="image-waiting-status">
       <p className="image-waiting-note">{t('Image generation can take several minutes. Keep Dreamatic · Art running until the task finishes.')}</p>
       <div className="image-progress-label"><strong>{t('Images saved')}: {success} / {batch.total}</strong><span>{queued > 0 ? `${t('Queued')}: ${queued}` : t('Finishing image delivery')}</span></div>

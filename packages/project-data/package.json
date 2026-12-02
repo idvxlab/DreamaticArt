@@ -23,6 +23,10 @@
     "./canvas-graph": {
       "types": "./dist/canvas-graph.d.ts",
       "import": "./dist/canvas-graph.js"
+    },
+    "./image-endpoints": {
+      "types": "./dist/image-endpoints.d.ts",
+      "import": "./dist/image-endpoints.js"
     }
   },
   "scripts": {

@@ -1,3 +1,5 @@
+import { imageEndpoints } from '@dreamatic/project-data/image-endpoints';
+import { buildMediaSolutionRevision } from './solution-video-revision.js';
 import { checkpointHash, readCheckpoint, validCheckpointImage, restoreShowcase, saveShowcase } from './solution-checkpoint.js';
 import type { SolutionImageProgress } from '@dreamatic/project-data';
 import { createHash } from 'node:crypto';
@@ -250,7 +252,7 @@ Preserve relevant source references. If canonical references are supplied, map i
   return accepted;
 }
 
-async function produceImage(image: ReturnType<typeof plannedImages>[number], source: Buffer | undefined, signal: AbortSignal, report?: EditActivityReporter) {
+export async function produceImage(image: ReturnType<typeof plannedImages>[number], source: Buffer | undefined, signal: AbortSignal, report?: EditActivityReporter) {
   const config = imageEditSettings();
   const apiKey = setting('DREAMATIC_IMAGE_API_KEY') || setting('DREAMATIC_API_KEY');
   if (!apiKey) throw new Error('Configure an image API key in Settings');
@@ -269,8 +271,8 @@ async function produceImage(image: ReturnType<typeof plannedImages>[number], sou
     const capability = await imageCapabilityInfo(signal);
     if (capability.verified && !capability.sizes.includes(image.size)) throw new Error(`Unsupported planned image size: ${image.size}`);
   }
-  const base = setting('DREAMATIC_IMAGE_BASE_URL').replace(/\/$/u, '');
-  const url = source ? setting('DREAMATIC_IMAGE_EDIT_ENDPOINT') || `${base}/images/edits` : setting('DREAMATIC_IMAGE_GENERATION_ENDPOINT') || `${base}/images/generations`;
+  const endpoints=imageEndpoints(process.env);
+  const url=source ? endpoints.edit.url : endpoints.generation.url;
   const release = await imageSlot(signal);
   try {
     const result = await retryImage(async () => {
@@ -294,7 +296,7 @@ async function produceImage(image: ReturnType<typeof plannedImages>[number], sou
         throw error;
       }
     }, { maxAttempts: Number(setting('DREAMATIC_IMAGE_RETRY_ATTEMPTS')), signal });
-    if (!result.ok) throw new Error(`Could not generate ${image.id}: ${result.error.code}`);
+    if (!result.ok) throw new Error(`Could not generate ${image.id}: ${result.error.message}`);
     const extension = imageBytesKind(result.value.bytes);
     if (!extension) throw new Error('The image provider returned an invalid image');
     return { bytes: result.value.bytes, extension };
@@ -309,6 +311,7 @@ export async function buildSolutionRevision(options: {
   sourceNotes: string[]; signal: AbortSignal; report?: EditActivityReporter; progress: (phase: string, completed: number, images?: SolutionImageProgress) => Promise<void>;
 }): Promise<SolutionDelivery[]> {
   const { repoRoot, workspace, staging, parents, signal, request, progress } = options;
+  if (parents.some(p => p.videos?.length) || /视频|短片|动画|\b(?:video|clip|animate|animation)\b/i.test(request)) return buildMediaSolutionRevision(options);
   const read = async (version: SolutionVersion, path: string) => (await readSolutionFile(workspace, version.runId, version.id, path)).bytes;
   const sources = await Promise.all(parents.map(async version => ({
     version,

@@ -1,14 +1,8 @@
 import { Agent, fetch, FormData } from 'undici';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export interface ImageFailure {
-  message: string;
-  code: string;
-  retryable: boolean;
-  status?: number;
-  phase: 'generation' | 'download';
-  retryAfterMs?: number | undefined;
-}
+import { providerImageFailure, type ImageFailure } from './image-failure.js';
+export type { ImageFailure } from './image-failure.js';
 export class ImageRequestError extends Error {
   constructor(readonly failure: ImageFailure) { super(failure.message); this.name = 'ImageRequestError'; }
 }
@@ -18,9 +12,22 @@ function retryAfter(value: string | null): number | undefined {
   const ms = /^\d+(?:\.\d+)?$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
   return Number.isFinite(ms) ? Math.min(60_000, Math.max(0, ms)) : undefined;
 }
-function httpError(status: number, phase: ImageFailure['phase'], after: string | null): ImageRequestError {
-  return new ImageRequestError({ message: `Image ${phase} failed (HTTP ${status})`, code: `HTTP_${status}`, status,
-    phase, retryable: status === 408 || status === 429 || status >= 500, retryAfterMs: retryAfter(after) });
+async function httpError(response: Awaited<ReturnType<typeof fetch>>, phase: ImageFailure['phase'], options: ImageRequestOptions): Promise<ImageRequestError> {
+  // Read only a small JSON error envelope. Never publish raw HTML or a complete provider body.
+  let payload: unknown;
+  const reader=response.body?.getReader();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if(reader) {
+      const deadline=new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(new Error('Error body deadline')),1000);});
+      const chunks:Uint8Array[]=[];let size=0;
+      while(true){const {done,value}=await Promise.race([reader.read(),deadline]);if(done)break;size+=value.byteLength;if(size>16384)throw new Error('Error body too large');chunks.push(value);}
+      payload=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    }
+  } catch { /* Retain HTTP status even when the error body is malformed, huge or slow. */ }
+  finally {if(timer)clearTimeout(timer);if(reader){void reader.cancel().catch(()=>{});reader.releaseLock();}}
+  const failure=providerImageFailure(response.status,phase,payload,response.headers.get('x-request-id') || response.headers.get('request-id'),[options.apiKey,options.prompt]);
+  return new ImageRequestError({...failure,retryAfterMs:retryAfter(response.headers.get('retry-after'))});
 }
 /** Retain transport diagnostics without logging provider bodies, prompts or credentials. */
 function transportError(error: unknown, phase: ImageFailure['phase'], timedOut: boolean): ImageRequestError {
@@ -81,8 +88,7 @@ export async function requestImage(options: ImageRequestOptions): Promise<{ byte
     const response = await fetch(options.url, { dispatcher, signal, method: 'POST',
       headers: { Authorization: `Bearer ${options.apiKey}`, ...(inputs.length ? {} : { 'Content-Type': 'application/json' }) }, body });
     if (!response.ok) {
-      await response.body?.cancel();
-      throw httpError(response.status, phase, response.headers.get('retry-after'));
+      throw await httpError(response, phase, options);
     }
     const payload = JSON.parse((await readBounded(response)).toString('utf8')) as { data?: { b64_json?: string; url?: string }[]; usage?: unknown };
     if (options.onUsage) {
@@ -96,8 +102,7 @@ export async function requestImage(options: ImageRequestOptions): Promise<{ byte
       phase = 'download';
       const download = await fetch(image.url, { dispatcher, signal });
       if (!download.ok) {
-        await download.body?.cancel();
-        throw httpError(download.status, phase, download.headers.get('retry-after'));
+        throw await httpError(download, phase, options);
       }
       bytes = await readBounded(download);
     } else throw new ImageRequestError({ message: 'Image response has no image', code: 'IMAGE_EMPTY_RESPONSE', phase, retryable: true });

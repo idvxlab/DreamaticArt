@@ -6,7 +6,7 @@ import { physicalRunFile } from '@dreamatic/project-data';
 import { Type } from 'typebox';
 
 export interface ShowcaseImage { kind?: 'image' | 'video'; id: string; introduction: string; size: string; prompt: string }
-export interface GeneratedShowcaseImage { kind?: 'image' | 'video'; path: string; digest: string }
+export interface GeneratedShowcaseImage { kind?: 'image' | 'video'; path: string; digest: string; posterPath?: string; posterDigest?: string; metadata?: {width: number; height: number; duration: number; audio: boolean}; title?: string }
 export interface ShowcaseWork { id: string; role: string; section: string; purpose: string }
 export interface ShowcaseDirection { heroId: string; works: ShowcaseWork[]; markdown: string }
 
@@ -48,7 +48,7 @@ export function validateShowcaseDirection(value: unknown, images: Pick<ShowcaseI
     ...(missing.length ? [`Every planned work must be arranged in the exhibition. Missing: ${missing.join(', ')}.`] : []),
   ];
   if (issues.length) throw new Error(issues.join(' '));
-  if (generated[direction.heroId]?.kind === 'video') throw new Error('Select an image as the showcase cover');
+  if (generated[direction.heroId]?.kind === 'video' && !generated[direction.heroId]?.posterPath) throw new Error('Extract a poster before choosing a video hero');
   if (!ids.includes(direction.heroId)) throw new Error('The hero must be included in the planned works');
   if (direction.works.some(work => !work || [work.role, work.section, work.purpose].some(value => typeof value !== 'string' || !value.trim()))) throw new Error('Provide a role, section and purpose for every work');
   return { heroId: direction.heroId, markdown: direction.markdown.trim(), works: direction.works.map(work => ({ id: work.id, role: work.role.trim(), section: work.section.trim(), purpose: work.purpose.trim() })) };
@@ -59,10 +59,11 @@ export async function verifyShowcaseAssets(root: string, direction: ShowcaseDire
   if (new Set(paths).size !== paths.length) throw new Error('Ambiguous generated image source');
   for (const work of direction.works) {
     const image = generated[work.id];
-    const allowedPath = image?.kind === 'video' ? /^artifacts\/[a-zA-Z0-9_-]+\.(mp4|webm)$/iu : /^artifacts\/[a-zA-Z0-9_-]+\.(png|jpe?g|webp|gif)$/iu;
+    const allowedPath = image?.kind === 'video' ? /^artifacts\/[a-zA-Z0-9_-]+\.(mp4|webm|mov)$/iu : /^artifacts\/[a-zA-Z0-9_-]+\.(png|jpe?g|webp|gif)$/iu;
     if (!image || !allowedPath.test(image.path)) throw new Error(`Invalid generated asset: ${work.id}`);
     const bytes = await readFile(await physicalRunFile(root, image.path));
     if (createHash('sha256').update(bytes).digest('hex') !== image.digest) throw new Error(`Generated image has changed: ${work.id}`);
+    if (image.posterPath) { if (!/^artifacts\/[a-zA-Z0-9_-]+\.jpg$/.test(image.posterPath) || createHash('sha256').update(await readFile(await physicalRunFile(root, image.posterPath))).digest('hex') !== image.posterDigest) throw new Error('Video poster has changed'); }
   }
 }
 
@@ -127,7 +128,12 @@ export async function resolveShowcaseImages(root: string, html: string, directio
       return `${space}${name}="${resolve(src, image ? values.get('data-image-id') : undefined)}"`;
     });
   });
-  return { html: rewritten, repairs };
+  const withPosters = rewritten.replace(/<video\b[^>]*>/gi, tag => {
+    const work = [...allowed.values()].find(asset => tag.includes(`../${asset.path}`));
+    if (!work?.posterPath) return tag;
+    return tag.replace(/\s+poster\s*=\s*(?:"[^"]*"|'[^']*')/gi, '').replace(/>$/, ` poster="../${work.posterPath}" preload="metadata">`);
+  });
+  return { html: withPosters, repairs };
 }
 
 /** Designer determines the works; Builder determines the presentation of every work. */
@@ -266,7 +272,7 @@ export function showcaseDirectionMarkdown(direction: ShowcaseDirection): string 
 
 /** Check static version resources even when the page uses them outside visible img elements. */
 export function validateVersionShowcaseResources(html: string, generated: Record<string, GeneratedShowcaseImage>) {
-  const allowed = new Set(Object.values(generated).map(image => `../${image.path}`));
+  const allowed = new Set(Object.values(generated).flatMap(image => [`../${image.path}`, ...(image.posterPath ? [`../${image.posterPath}`] : [])]));
   const check = (value: string) => {
     if (!allowed.has(value.trim())) throw new Error(`Showcase resource is outside the version image list: ${value}`);
   };

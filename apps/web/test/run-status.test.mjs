@@ -58,6 +58,22 @@ test('overview exclusively displays live status while conversation controls, his
  await page.getByRole('button',{name:'Continue workflow',exact:true}).waitFor();
  const event={id:'batch',kind:'tool',status:'running',actor:'Builder',label:'Generated design images',at:new Date(Date.now()-10000).toISOString(),updatedAt:new Date().toISOString(),output:'Image hero: receiving response',imageProgress:{total:3,items:{hero:{ok:true,path:'runs/p/artifacts/hero.png'},detail:{ok:false}}}};
  await page.evaluate(event=>window.update({running:true,workflow:[event]}),event);const status=page.locator('.project-overview').getByRole('region',{name:'Run status'});await status.getByText('Saved: 1 · Failed: 1 · Pending: 1 · Total: 3',{exact:true}).waitFor();assert.equal(await status.locator('img').count(),0);assert.match(await status.textContent(),/receiving response/);assert.match(await status.textContent(),/Last status update/);assert.equal(await page.locator('.workflow-event-card').getAttribute('open'),null);assert.equal(await page.getByText('Pi runtime connected',{exact:true}).count(),0);
+ await t.test('video generation shows provider progress, download status and failures',async()=>{
+  const videoEvent={...event,imageProgress:undefined,videoProgress:{total:2,items:{motion:{state:'running',label:'Motion',progress:42,startedAt:new Date(Date.now()-10000).toISOString()},second:{state:'queued',label:'Second'}}}};
+  await page.evaluate(event=>window.update({running:true,workflow:[event]}),videoEvent);
+  const video=status.getByRole('region',{name:'Video generation progress'});
+  await video.getByText('Generating video · 42% · 10sec',{exact:true}).waitFor();
+  assert.equal(await video.getByRole('progressbar',{name:'Motion Video generation progress',exact:true}).getAttribute('value'),'42');
+  videoEvent.videoProgress.items.motion={state:'downloading',label:'Motion'};
+  await page.evaluate(event=>window.update({running:true,workflow:[event]}),videoEvent);
+  await video.getByText('Downloading video',{exact:true}).waitFor();
+  assert.equal(await video.getByRole('progressbar',{name:'Motion Video generation progress',exact:true}).getAttribute('value'),null);
+  videoEvent.videoProgress.items.motion={state:'saved',label:'Motion'};
+  videoEvent.videoProgress.items.second={state:'failed',label:'Second'};
+  await page.evaluate(event=>window.update({running:false,workflow:[{...event,status:'error'}]}),videoEvent);
+  await video.getByText('Videos saved: 1 / 2',{exact:true}).waitFor();
+  await video.getByText('Failed',{exact:true}).waitFor();
+ });
  const liveEvent={...event,imageProgress:{total:4,items:{hero:{ok:true,state:'saved',path:'runs/p/artifacts/hero.png',durationMs:90000,reused:false},reuse:{ok:true,state:'saved',durationMs:1,reused:true},detail:{state:'generating',label:'Habitat interior',startedAt:new Date(Date.now()-30000).toISOString()},last:{state:'queued'}}}};
  await page.evaluate(event=>window.update({running:true,workflow:[event]}),liveEvent);
  await status.getByText('Images saved: 2 / 4',{exact:true}).waitFor();
@@ -88,6 +104,23 @@ test('overview exclusively displays live status while conversation controls, his
  await page.getByRole('button',{name:'Continue workflow',exact:true}).waitFor();
  assert.equal(await page.getByText('Agent interrupted',{exact:true}).count(),0);
  await page.screenshot({path:'/tmp/dreamatic-image-retry-paused.png'});
+ const {providerImageFailure,imageBatchFailureMessage}=await import('../../server/dist/image-failure.js');
+ const failure=providerImageFailure(403,'generation',{error:{code:'insufficient_user_quota',message:'预扣费额度失败, 用户剩余额度: ¥0.092308, 需要预扣费额度: ¥0.180000 (request id: quota-ui-test)'}},null,[]);
+ const detail=imageBatchFailureMessage(7,9,[{label:'Meditation garden',attempts:1,error:failure}]);
+ await page.evaluate(detail=>window.update({running:false,canResume:true,workflow:[{id:'quota-error',kind:'message',status:'completed',actor:'Dreamatic',label:'Image generation paused',detail}]}),detail);
+ const errorBubble=page.locator('.workflow-message-bubble').filter({hasText:'预扣费额度失败'});
+ await errorBubble.waitFor();assert.match(await errorBubble.textContent(),/¥0.092308.*¥0.180000/);assert.match(await errorBubble.textContent(),/Add sufficient credit/);assert.match(await errorBubble.textContent(),/Request ID: quota-ui-test/);
+ assert.equal(await page.getByRole('button',{name:'Continue workflow',exact:true}).isEnabled(),true);
+ await page.screenshot({path:'/tmp/dreamatic-quota-error-visible.png'});
+ const localized=await browser.newPage({viewport:{width:1100,height:800}});
+ await localized.addInitScript(()=>localStorage.setItem('dreamatic-ui-language','zh'));
+ await localized.goto('http://127.0.0.1:'+server.address().port);
+ await localized.evaluate(detail=>window.update({running:false,canResume:true,workflow:[{id:'quota-error-zh',kind:'message',status:'completed',actor:'Dreamatic',label:'Image generation paused',detail}]}),detail);
+ const localizedError=localized.locator('.workflow-message-bubble').filter({hasText:'预扣费额度失败'});
+ await localizedError.waitFor();assert.match(await localizedError.textContent(),/已保存 7\/9 张图片/);assert.match(await localizedError.textContent(),/补充足够额度/);assert.match(await localizedError.textContent(),/请求 ID: quota-ui-test/);
+ await localized.screenshot({path:'/tmp/dreamatic-quota-error-visible-zh.png'});await localized.close();
+
+
  await page.evaluate(()=>window.update({running:true,workflow:[{id:'designer-live',kind:'agent',agent:'designer',status:'running',actor:'Designer',label:'Designer',at:new Date().toISOString(),output:'Choosing materials and visual hierarchy',children:[]}]}));
  const progress=page.getByRole('region',{name:'Designer progress'});
  await progress.getByText('Choosing materials and visual hierarchy',{exact:true}).waitFor();

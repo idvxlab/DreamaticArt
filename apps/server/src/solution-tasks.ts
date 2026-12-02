@@ -191,7 +191,7 @@ async function start(repoRoot: string, workspace: string, runId: string, input: 
     const sources = await Promise.all(input.parentIds.map(id => findSolutionVersion(workspace, runId, id)));
     const parents = sources.filter(source => source !== undefined);
     if (parents.length !== input.parentIds.length) throw new Error('Source version not found in this project');
-    if (input.replacement && !parents[0]?.images.some(image => image.id === input.replacement)) throw new Error('Replacement image is missing');
+    if (input.replacement && ![...(parents[0]?.images ?? []), ...(parents[0]?.videos ?? [])].some(image => image.id === input.replacement)) throw new Error('Replacement material is missing');
     const batch = createHash('sha256').update(JSON.stringify(['solution-task', runId, input.id])).digest('hex').slice(0, 62);
     const outputIds = saved?.outputIds ?? Array.from({ length: input.outputCount }, (_, index) => batch + String(index).padStart(2, '0'));
     const attempt = (saved?.attempt ?? 0) + 1;

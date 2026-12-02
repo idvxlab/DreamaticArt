@@ -126,6 +126,8 @@ await runNpm([
   '--workspace=@dreamatic/cli', '--include-workspace-root=false',
 ]);
 
+// Validate platform media binaries even though dependency install scripts are disabled.
+await run(process.execPath, ['-e', "for (const name of ['@ffmpeg-installer/ffmpeg','@ffprobe-installer/ffprobe']) require('node:child_process').execFileSync(require(name).path, ['-version'], { stdio: 'ignore' });"]);
 const nodeVersion = 'v24.14.0';
 const nodeArchive = `node-${nodeVersion}-win-x64.zip`;
 const checksums = await fetch(`https://nodejs.org/dist/${nodeVersion}/SHASUMS256.txt`, { signal: AbortSignal.timeout(30000) })

@@ -6,7 +6,7 @@ import { FileListPreview } from './FileListPreview';
 
 export function materialTargets(version: SolutionVersion, files: ProjectFile[]) {
   if (files.length !== 1) return [];
-  return /^(mp4|webm)$/iu.test(files[0]!.kind) ? version.videos ?? [] : version.images;
+  return /^(mp4|webm|mov)$/iu.test(files[0]!.kind) ? version.videos ?? [] : version.images;
 }
 
 export function MaterialPrompt({ item, version, files, busy, update }: {

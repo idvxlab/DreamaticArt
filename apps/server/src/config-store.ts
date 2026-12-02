@@ -1,3 +1,5 @@
+import { imageEndpointUpdates } from '@dreamatic/project-data/image-endpoints';
+import { VIDEO_DEFAULTS, videoSettings } from './video-config.js';
 import { editCapabilities } from './image-edit-plan.js';
 import { parseSkillSources } from './skill-sources.js';
 import { modelCapabilities } from "@dreamatic/project-data";
@@ -8,6 +10,14 @@ import { parseEnv } from "node:util";
 
 export interface ConfigField { key: string; label: string; module: string; example: string; description: string; type: string; defaultValue: string; options?: string[]; min?: number; max?: number; restartRequired?: boolean }
 export const CONFIG_FIELDS: ConfigField[] = [
+  ...Object.entries(VIDEO_DEFAULTS).map(([name, defaultValue]): ConfigField => ({
+    key: `DREAMATIC_VIDEO_${name}`, label: `Video ${name.toLowerCase().replaceAll('_', ' ')}`, module: 'video',
+    example: name === 'MODEL' ? 'your-seedance-model-id' : name === 'CAPABILITIES' ? '{"baseUrl":"https://ark.cn-beijing.volces.com/api/v3","model":"your-seedance-model-id","capabilities":{"textToVideo":true,"imageToVideo":true}}' : defaultValue || (name.endsWith('_PATH') ? '/absolute/path/to/media-tool' : 'Not configured'),
+    description: name === 'PROVIDER' ? 'Native Seedance uses /contents/generations/tasks. New API video uses /video/generations under its /v1 Base URL.' : name === 'CAPABILITIES' ? 'Verified capabilities scoped to the exact baseUrl and model. Unknown optional features are unavailable.' : name.startsWith('DEFAULT_') ? 'Requested default; not verified model support.' : name === 'API_KEY' ? 'Independent video key. Never falls back to another provider key.' : name.endsWith('_PATH') ? 'Optional executable path. Blank uses the bundled media binary.' : '',
+    type: name === 'API_KEY' ? 'secret' : name === 'BASE_URL' ? 'url' : ['ENABLED','PROVIDER','FAMILY'].includes(name) ? 'select' : ['DEFAULT_DURATION','MAX_COUNT','MAX_TOTAL_SECONDS','CONCURRENCY','POLL_MS','TIMEOUT_MS','RETRY_ATTEMPTS','MAX_BYTES'].includes(name) ? 'number' : 'text',
+    defaultValue, ...(['ENABLED','PROVIDER','FAMILY'].includes(name) ? { options: name === 'ENABLED' ? ['false','true'] : name === 'FAMILY' ? ['unknown','seedance-1','seedance-2','seedance-2.5'] : ['seedance', 'newapi-video'] } : {}), min: 1, max: name === 'CONCURRENCY' ? 8 : name === 'RETRY_ATTEMPTS' ? 10 : 2147483647,
+  })),
+
   { key: 'DREAMATIC_IMAGE_EDIT_CAPABILITIES', label: 'Image edit capabilities (JSON)', module: 'image', example: '{"sizes":["1024x1024","1536x1024","1024x1536"],"step":16,"maxPixels":4194304}', description: 'Verified edit endpoint constraints for the configured provider and model. Leave blank when unknown. Supports sizes, step, maxPixels and maxEdge.', type: 'text', defaultValue: '' },
   { key: 'DREAMATIC_SKILL_PATHS', label: 'Approved Skill paths by role (JSON)', module: 'system', example: '{"designer":["/absolute/path/to/my-skill"]}', description: 'Optional per-role paths to individual Skill directories or SKILL.md files. Ambient user/project Skills are disabled. Approval grants knowledge reading, not tools or dependency installation.', type: 'text', defaultValue: '' },
   { key: 'DREAMATIC_MODEL_EDITOR', label: 'Editor model', module: 'reasoning', example: 'your-text-model', description: 'Optional. Leave blank to use the default reasoning model.', type: 'text', defaultValue: '' },
@@ -409,6 +419,7 @@ export const CONFIG_MODULES = [
   { id: "search", title: "Search engine", description: "Search services and API keys" },
   { id: "reasoning", title: "Reasoning models", description: "Default models, Agent overrides and thinking levels" },
   { id: "image", title: "Image model", description: "Generation endpoint, model and image settings" },
+  { id: "video", title: "Video model settings", description: "Seedance generation, capabilities and task settings" },
   { id: "system", title: "System parameters", description: "Workspace, concurrency, response limits and retries" },
 ];
 const LEGACY_KEYS = { providerName: "DREAMATIC_PROVIDER_NAME", providerType: "DREAMATIC_PROVIDER_TYPE", baseUrl: "DREAMATIC_BASE_URL", model: "DREAMATIC_MODEL", searchProvider: "DREAMATIC_SEARCH_PROVIDER", imageBaseUrl: "DREAMATIC_IMAGE_BASE_URL", imageModel: "DREAMATIC_IMAGE_MODEL", imageGenerationEndpoint: "DREAMATIC_IMAGE_GENERATION_ENDPOINT", imageDefaultSize: "DREAMATIC_IMAGE_DEFAULT_SIZE", imageResponseFormat: "DREAMATIC_IMAGE_RESPONSE_FORMAT" };
@@ -432,6 +443,9 @@ function validate(field: ConfigField, value: unknown): string {
   const trimmed = value.trim();
   if (field.options && !field.options.includes(trimmed)) throw new Error(`${field.label}: Unsupported option`);
   if (field.type === "url" && trimmed) { let url; try { url = new URL(trimmed); } catch { throw new Error(`${field.label}: Enter a complete HTTP(S) URL`); } if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error(`${field.label}: Enter an HTTP(S) URL without embedded credentials`); }
+  if (field.key === 'DREAMATIC_VIDEO_CAPABILITIES' && trimmed) { const d = JSON.parse(trimmed); if (typeof d.baseUrl !== 'string' || typeof d.model !== 'string' || !d.capabilities) throw new Error('Video capabilities require baseUrl, model and capabilities'); videoSettings({ DREAMATIC_VIDEO_CAPABILITIES: trimmed, DREAMATIC_VIDEO_BASE_URL: d.baseUrl, DREAMATIC_VIDEO_MODEL: d.model }); }
+  if (field.key === 'DREAMATIC_VIDEO_DEFAULT_RATIO' && !/^([1-9]\d*):([1-9]\d*)$/.test(trimmed)) throw new Error('Video ratio must be WIDTH:HEIGHT');
+  if (field.key === 'DREAMATIC_VIDEO_DEFAULT_RESOLUTION' && !['480p','720p','1080p','4k'].includes(trimmed)) throw new Error('Invalid requested video resolution');
   if (field.key === 'DREAMATIC_SKILL_PATHS') parseSkillSources(trimmed);
   const validSize = (size: unknown) => typeof size === "string" && /^([1-9]\d*)x([1-9]\d*)$/.test(size) && size.split("x").every(part => Number.isSafeInteger(Number(part)));
   if (field.key === 'DREAMATIC_IMAGE_EDIT_SIZE' && trimmed && trimmed !== 'auto' && !validSize(trimmed)) throw new Error('Image edit size must use auto or WIDTHxHEIGHT');
@@ -475,9 +489,12 @@ export async function saveRuntimeConfig(repoRoot: string, input: Record<string, 
         if (group !== "secrets" || normalized) updates.set(key, normalized);
       }
     }
+    const text = await source(path);
+    const previous = {...env,...parseEnv(text)};
+    for (const [key,value] of Object.entries(imageEndpointUpdates(previous,Object.fromEntries(updates)))) updates.set(key,value);
     // Validate/encode every update before mutating either disk or process environment.
     const encoded = new Map([...updates].map(([key, value]) => [key, encode(value)]));
-    const text = await source(path), lines: string[] = [], written = new Set<string>();
+    const lines: string[] = [], written = new Set<string>();
     for (const line of text.split(/\r?\n/u)) {
       const match = line.match(/^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=/u), key = match?.[1];
       if (!key || !encoded.has(key)) lines.push(line);

@@ -3,7 +3,7 @@ import { access, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node
 import { extname, join, sep } from 'node:path';
 import { chromium, type Page } from 'playwright-core';
 import { physicalRunFile } from '@dreamatic/project-data';
-import { plannedImages } from './design-pipeline.js';
+import { plannedWorks as plannedImages } from './design-videos.js';
 import { workTitle } from './project-title.js';
 import type { ShowcaseDirection, GeneratedShowcaseImage } from './showcase.js';
 import { concise, curatePortfolio, fallbackDirection, type PortfolioPlan, type PortfolioWork } from './portfolio-plan.js';
@@ -159,7 +159,9 @@ export async function generatePortfolio(workspace: string, runId: string): Promi
     if (savedDirection) snapshot.set('.showcase-direction.json', hash(await readFile(await physicalRunFile(root, '.showcase-direction.json'))));
     let totalBytes = 0;
     for (const item of direction.works) {
-      const asset = generated[item.id], image = images.find(image => image.id === item.id)!;
+      const original = generated[item.id], image = images.find(image => image.id === item.id)!;
+      const asset = original?.kind === 'video' && original.posterPath ? { ...original, path: original.posterPath, digest: original.posterDigest! } : original;
+      if (original?.kind === 'video') image.introduction = `Video · ${image.introduction}`;
       if (!asset || !/^artifacts\/[a-zA-Z0-9_-]+\.(png|jpe?g|webp|gif)$/i.test(asset.path)) { warnings.push(`Unavailable image omitted: ${item.id}`); continue; }
       let bytes: Buffer;
       try { bytes = await readFile(await physicalRunFile(root, asset.path)); }

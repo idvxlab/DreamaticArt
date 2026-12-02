@@ -232,6 +232,7 @@ test('canvas accepts project media drops, preserves duplicate instances, edits g
   assert.equal(await page.locator('.canvas-artboard img[src*="photo.png"]').count(),sameSourceBefore-1);
   assert.equal(await page.locator('.workspace-file-item').count(),fileCount);
   assert.equal(await page.locator('.canvas-artboard').filter({has:page.locator('video')}).getByRole('button',{name:'Remove image from canvas',exact:true}).count(),0);
+  assert.equal(await page.locator('.canvas-artboard').filter({has:page.locator('video')}).getByRole('button',{name:'Remove video from canvas',exact:true}).count(),1);
   await page.waitForTimeout(800);await page.reload();await page.locator('.canvas-artboard').first().waitFor();
   assert.equal(await page.locator('.canvas-artboard').count(),beforeRemove-1);
   await page.setViewportSize({width:680,height:844});

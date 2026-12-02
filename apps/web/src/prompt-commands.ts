@@ -19,6 +19,7 @@ export function promptCommand(text: string): {
   prompt: string; operation?: SolutionTaskInput['operation']; count?: number; error?: string; solutionOnly?: boolean;
 } {
   const value = text.trim();
+  if (/^\/(trim|mute|cover|video|regenerate)(?:\s|$)/i.test(value)) return { prompt: value };
   if (!value.startsWith('/')) return { prompt: value };
   const [, name = '', body = ''] = /^\/([^\s]*)(?:\s+([\s\S]*))?$/u.exec(value) ?? [];
   if (!Object.hasOwn(commands, name.toLowerCase())) return { prompt: '', error: 'Unknown prompt command. Open Commands to see the available options.' };

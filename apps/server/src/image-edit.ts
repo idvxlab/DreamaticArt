@@ -1,3 +1,4 @@
+import { imageEndpoints } from '@dreamatic/project-data/image-endpoints';
 import { imageActivityUsage, type EditActivityReporter } from './edit-activity.js';
 import { editCapabilities, planImageEdit, dimensionStatus, type EditSizeOptions } from './image-edit-plan.js';
 import { resolveBaseImage, type BaseImageSelection } from './image-edit-base.js';
@@ -83,7 +84,7 @@ Output geometry: generate at ${plan.requestSize}, preserving the base compositio
     report?.({ actor: 'image', label: 'Edit image', state: 'started' });
     try {
       result = await requestImage({
-        url: setting(env, 'DREAMATIC_IMAGE_EDIT_ENDPOINT') || `${setting(env, 'DREAMATIC_IMAGE_BASE_URL').replace(/\/$/u, '')}/images/edits`,
+        url: imageEndpoints(env).edit.url,
         apiKey: setting(env, 'DREAMATIC_IMAGE_API_KEY') || setting(env, 'DREAMATIC_API_KEY'),
         model: config.model, prompt: instruction, size: plan.requestSize,
         responseFormat: setting(env, 'DREAMATIC_IMAGE_EDIT_RESPONSE_FORMAT'),

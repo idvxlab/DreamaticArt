@@ -1,4 +1,4 @@
-import { imageProgress } from "@dreamatic/project-data/workflow-progress";
+import { imageProgress, videoProgress } from "@dreamatic/project-data/workflow-progress";
 import type { WorkflowEvent } from "./types";
 import { settleWorkflowRetries } from "../../../packages/project-data/src/workflow-retries";
 
@@ -112,7 +112,7 @@ export function applyWorkflowStreamEvent(workflow: WorkflowEvent[], event: Recor
   if (invocationId && type === "agent_progress") {
     if (workflow.some(node => node.id === invocationId && node.status !== "running")) return workflow;
     return updateAgent(workflow, invocationId, (agent) => ({ ...agent, updatedAt: at, output: text(event.output) ?? agent.output,
-      children: (agent.children ?? []).map((child) => child.id === event.toolCallId && child.status === "running" ? { ...child, updatedAt: at, imageProgress: imageProgress(child.imageProgress, event), output: text(event.output) ?? child.output } : child),
+      children: (agent.children ?? []).map((child) => child.id === event.toolCallId && child.status === "running" ? { ...child, updatedAt: at, imageProgress: imageProgress(child.imageProgress, event), videoProgress: videoProgress(child.videoProgress, event), output: text(event.output) ?? child.output } : child),
     }), event);
   }
   if (invocationId && type === "tool_started") {

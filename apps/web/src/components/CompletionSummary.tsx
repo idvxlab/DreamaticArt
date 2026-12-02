@@ -11,13 +11,15 @@ export function CompletionSummary({ summary, showHeading = true }: { summary: Su
     return [h ? `${h}${t('hr')}` : '', m ? `${m}${t('min')}` : '', `${s}${t('sec')}`].filter(Boolean).join(' ');
   };
   const images = summary.deliverables.filter(item => item.kind === 'image');
+  const videos = summary.deliverables.filter(item => item.kind === 'video');
   const pages = summary.deliverables.filter(item => item.kind === 'page');
   const documents = summary.deliverables.filter(item => item.kind === 'document');
   const stages: Record<string, string> = { orchestrator: 'Intent understanding', researcher: 'Research', designer: 'Design', builder: 'Image generation and showcase' };
   return <section className="completion-summary" aria-label={t('Project completion summary')}>
     {showHeading && <strong>{t('Design task completed')}</strong>}
-    <p className="completion-products">{t('Deliverables')}: {count(images.length)} {t(images.length === 1 ? 'design image' : 'design images')}, {count(pages.length)} {t(pages.length === 1 ? 'showcase page' : 'showcase pages')}, {count(documents.length)} {t(documents.length === 1 ? 'design document' : 'design documents')}.</p>
+    <p className="completion-products">{t('Deliverables')}: {count(images.length)} {t(images.length === 1 ? 'design image' : 'design images')}, {videos.length ? `${count(videos.length)} ${t(videos.length === 1 ? 'Video' : 'Videos')}, ` : ''}{count(pages.length)} {t(pages.length === 1 ? 'showcase page' : 'showcase pages')}, {count(documents.length)} {t(documents.length === 1 ? 'design document' : 'design documents')}.</p>
     {images.length > 0 && <details className="completion-products-list"><summary>{t('Design images')}</summary><ul>{images.map(item => <li key={item.path}><a href={assetUrl(item.path)} target="_blank" rel="noreferrer">{item.label}</a></li>)}</ul></details>}
+    {videos.length > 0 && <details className="completion-products-list"><summary>{t('Videos')}</summary><ul>{videos.map(item => <li key={item.path}><a href={assetUrl(item.path)} target="_blank" rel="noreferrer">{item.label}</a></li>)}</ul></details>}
     {documents.length > 0 && <p className="completion-documents">{documents.map((item, i) => <span key={item.path}>{i > 0 ? ' · ' : ''}<a href={assetUrl(item.path)} target="_blank" rel="noreferrer">{t(item.label)}</a></span>)}</p>}
     <p>{t('Total elapsed time')}: {duration(summary.elapsedMs)}</p>
     <p>{t('Execution')}: {duration(summary.executionMs)}{summary.pausedMs > 1000 ? ` · ${t('Waiting / paused')}: ${duration(summary.pausedMs)}` : ''}</p>

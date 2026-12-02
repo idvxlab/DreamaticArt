@@ -340,7 +340,7 @@ export interface SolutionVersion {
   showcasePath: string;
   exhibitionPath?: string;
   images: Array<{ id: string; path: string }>;
-  videos?: Array<{ id: string; path: string; title: string }>;
+  videos?: Array<{ id: string; path: string; title: string; posterPath?: string }>;
   works?: Array<{ id: string; section: string; role: string }>;
 }
 

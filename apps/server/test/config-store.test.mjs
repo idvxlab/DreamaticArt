@@ -8,7 +8,7 @@ import { CONFIG_FIELDS, readRuntimeConfig, saveRuntimeConfig } from '../dist/con
 async function fixture(t,text=''){const root=await mkdtemp(join(tmpdir(),'dreamatic-config-'));t.after(()=>rm(root,{recursive:true,force:true}));await writeFile(join(root,'.env'),text);return root;}
 test('configuration reads .env afresh, covers documented keys and never returns stored credentials',async(t)=>{
  const root=await fixture(t,'DREAMATIC_MODEL=disk-model\nDREAMATIC_API_KEY=private-text-key\nDREAMATIC_SEARCH_API_KEY=private-search-key\nDREAMATIC_IMAGE_API_KEY=private-image-key\n');const env={DREAMATIC_MODEL:'old-process-model'};
- const config=await readRuntimeConfig(root,env);assert.equal(config.values.DREAMATIC_MODEL,'disk-model');assert.equal(config.pendingApply,true);assert.equal(env.DREAMATIC_MODEL,'old-process-model');assert.equal(config.secretConfigured.DREAMATIC_API_KEY,true);assert.doesNotMatch(JSON.stringify(config),/private-(text|search|image)-key/);assert.equal(config.modules.length,4);assert.ok(config.fields.every(field=>field.example&&field.label&&config.modules.some(module=>module.id===field.module)));
+ const config=await readRuntimeConfig(root,env);assert.equal(config.values.DREAMATIC_MODEL,'disk-model');assert.equal(config.pendingApply,true);assert.equal(env.DREAMATIC_MODEL,'old-process-model');assert.equal(config.secretConfigured.DREAMATIC_API_KEY,true);assert.doesNotMatch(JSON.stringify(config),/private-(text|search|image)-key/);assert.equal(config.modules.length,5);assert.ok(config.fields.every(field=>field.example&&field.label&&config.modules.some(module=>module.id===field.module)));
  const documented=parseEnv(await readFile(new URL('../../../.env.example',import.meta.url),'utf8'));for(const key of Object.keys(documented))assert.ok(CONFIG_FIELDS.some(field=>field.key===key),key);
  await writeFile(join(root,'.env'),'DREAMATIC_MODEL=manual-edit\nDREAMATIC_API_KEY=\n');assert.equal((await readRuntimeConfig(root,env)).values.DREAMATIC_MODEL,'manual-edit');assert.equal((await readRuntimeConfig(root,env)).secretConfigured.DREAMATIC_API_KEY,false);
 });
@@ -140,4 +140,34 @@ test('edit-only size capabilities validate before modifying settings',async t=>{
  const original=await readFile(join(root,'.env'),'utf8');
  for(const invalid of ['{"sizes":["auto"]}','{"step":0}','{"maxPixels":-1}']) await assert.rejects(saveRuntimeConfig(root,{values:{DREAMATIC_IMAGE_EDIT_CAPABILITIES:invalid}},env));
  assert.equal(await readFile(join(root,'.env'),'utf8'),original);
+});
+
+test('image service switch resets inherited standard endpoints using the persisted snapshot, preserving credentials and model', async t => {
+ const oldBase='https://old.example/v1', nextBase='https://new.example/v1';
+ const root=await fixture(t,`DREAMATIC_IMAGE_BASE_URL=${oldBase}\nDREAMATIC_IMAGE_GENERATION_ENDPOINT=${oldBase}/images/generations/\nDREAMATIC_IMAGE_EDIT_ENDPOINT=${oldBase}/images/edits\nDREAMATIC_IMAGE_API_KEY=private-image\nDREAMATIC_IMAGE_MODEL=existing-model\n`);
+ const env={DREAMATIC_IMAGE_BASE_URL:'https://stale.example/v1'};
+ const saved=await saveRuntimeConfig(root,{values:{DREAMATIC_IMAGE_BASE_URL:nextBase}},env);
+ assert.equal(saved.values.DREAMATIC_IMAGE_GENERATION_ENDPOINT,'');assert.equal(saved.values.DREAMATIC_IMAGE_EDIT_ENDPOINT,'');
+ const disk=parseEnv(await readFile(join(root,'.env'),'utf8'));
+ assert.equal(disk.DREAMATIC_IMAGE_API_KEY,'private-image');assert.equal(disk.DREAMATIC_IMAGE_MODEL,'existing-model');
+ const {imageEndpoints}=await import('@dreamatic/project-data/image-endpoints');
+ assert.equal(imageEndpoints(env).generation.url,`${nextBase}/images/generations`);
+ assert.equal(imageEndpoints(env).edit.url,`${nextBase}/images/edits`);
+});
+
+test('image endpoint reset preserves intentional custom endpoints and explicit overrides', async t => {
+ const {imageEndpointUpdates,imageEndpoints}=await import('@dreamatic/project-data/image-endpoints');
+ const base='https://old.example/v1';
+ const previous={DREAMATIC_IMAGE_BASE_URL:base,DREAMATIC_IMAGE_GENERATION_ENDPOINT:`${base}/images/generations`,DREAMATIC_IMAGE_EDIT_ENDPOINT:'https://custom.example/edit'};
+ const updates={DREAMATIC_IMAGE_BASE_URL:'https://new.example/v1',DREAMATIC_IMAGE_GENERATION_ENDPOINT:'https://explicit.example/generate'};
+ assert.deepEqual(imageEndpointUpdates(previous,updates),updates);
+ assert.deepEqual(imageEndpointUpdates(previous,{DREAMATIC_IMAGE_BASE_URL:`${base}/`}),{DREAMATIC_IMAGE_BASE_URL:`${base}/`});
+ assert.deepEqual(imageEndpointUpdates(previous,{DREAMATIC_IMAGE_MODEL:'new'}),{DREAMATIC_IMAGE_MODEL:'new'});
+ const root=await fixture(t,Object.entries(previous).map(([k,v])=>`${k}=${v}`).join('\n'));
+ const saved=await saveRuntimeConfig(root,{values:updates},{});
+ assert.equal(saved.values.DREAMATIC_IMAGE_EDIT_ENDPOINT,previous.DREAMATIC_IMAGE_EDIT_ENDPOINT);
+ assert.equal(saved.values.DREAMATIC_IMAGE_GENERATION_ENDPOINT,updates.DREAMATIC_IMAGE_GENERATION_ENDPOINT);
+ assert.equal(imageEndpoints(saved.values).generation.crossOrigin,true);
+ assert.equal(imageEndpoints({DREAMATIC_IMAGE_BASE_URL:'https://new.example/v1/'}).generation.url,'https://new.example/v1/images/generations');
+ assert.equal(imageEndpoints({}).generation.url,'https://api.openai.com/v1/images/generations');
 });

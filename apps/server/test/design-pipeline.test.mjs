@@ -601,8 +601,31 @@ test('Pi SDK completes four stages, reuses a valid run and recovers a changed Ma
  assert.equal(pausedWorkflow.findLast(node=>node.agent==='builder').status,'waiting');
  assert.equal(pausedWorkflow.findLast(node=>node.agent==='builder').waitReason,'images');
  const beforeImageResume=calls.length,requestsBeforeResume=imageRequests,eventsBeforeImageResume=emitted.length;
+ // Old v2 checkpoints and image records must survive a service switch, not only new runs.
+ const stableDesign=await readFile(join(retryRoot,'design.md'),'utf8');
+ const stableRecords=JSON.parse(await readFile(join(retryRoot,'artifacts/generated.json'),'utf8'));
+ const stableDetail=await readFile(join(retryRoot,stableRecords.detail.path));
+ delete stableRecords.detail.planSignature;
+ await writeFile(join(retryRoot,'artifacts/generated.json'),JSON.stringify(stableRecords));
+ const oldDesignerOutput=JSON.parse(await readFile(join(retryRoot,'.designer-output.json'),'utf8'));
+ const oldCheckpoint=JSON.parse(await readFile(join(retryRoot,'pipeline-state.json'),'utf8'));
+ const legacyFingerprint=hash('old-config-dependent-designer');
+ oldDesignerOutput.fingerprint=legacyFingerprint;
+ oldCheckpoint.completed.designer=`v2:${hash(legacyFingerprint+stableDesign)}`;
+ await writeFile(join(retryRoot,'.designer-output.json'),JSON.stringify(oldDesignerOutput));
+ await writeFile(join(retryRoot,'pipeline-state.json'),JSON.stringify(oldCheckpoint));
+ process.env.DREAMATIC_IMAGE_BASE_URL=process.env.DREAMATIC_BASE_URL+'/new-image-service';
+ process.env.DREAMATIC_IMAGE_MODEL='replacement-image-model';
+ process.env.DREAMATIC_IMAGE_GENERATION_ENDPOINT=process.env.DREAMATIC_IMAGE_BASE_URL+'/images/generations';
+ process.env.DREAMATIC_VIDEO_POLL_MS='6000';process.env.DREAMATIC_VIDEO_MODEL='replacement-video-model';
  failHero=false;onlyMissingOnResume=true;
  await runDesign({...options,runId:'image-retry',text:'继续完成'});
+ assert.equal(await readFile(join(retryRoot,'design.md'),'utf8'),stableDesign,'API changes must not rewrite the completed design');
+ const resumedRecords=JSON.parse(await readFile(join(retryRoot,'artifacts/generated.json'),'utf8'));
+ assert.equal(resumedRecords.detail.path,stableRecords.detail.path);
+ assert.deepEqual(await readFile(join(retryRoot,resumedRecords.detail.path)),stableDetail);
+ assert.ok(resumedRecords.detail.planSignature,'legacy successes acquire content provenance');
+
  assert.ok(calls.slice(beforeImageResume).every(role=>role==='builder'));
  assert.equal(imageRequests,requestsBeforeResume+1,'only the missing image may call the provider');
  assert.ok(emitted.slice(eventsBeforeImageResume).some(item=>item.type==='workflow_event' && item.event.imageItems?.hero?.state==='generating' && item.event.imageItems?.detail?.state==='saved' && item.event.imageItems.detail.reused),'progress must show saved works even if the tool requests only missing ids');
@@ -694,5 +717,5 @@ test('resume inputs ignore prompt maintenance but track request, attachments and
  const design=stageFingerprint('designer','Brief',[],['Intent','Research'],'Role');
  process.env.DREAMATIC_IMAGE_DEFAULT_SIZE='512x512';
  assert.equal(stageFingerprint('researcher','Brief',[],['Intent'],'Role'),baseline,'image budget changes should not repeat research');
- assert.notEqual(stageFingerprint('designer','Brief',[],['Intent','Research'],'Role'),design);
+ assert.equal(stageFingerprint('designer','Brief',[],['Intent','Research'],'Role'),design,'budget changes must preserve the approved design; execution validates only missing work');
 });

@@ -8,7 +8,7 @@ const operations = [
   ['revise', 'Revise solution'],
   ['append', 'Append to solution'],
   ['recompose', 'Recompose showcase'],
-  ['replace', 'Replace image'],
+  ['replace', 'Replace material'],
   ['fuse', 'Fuse solutions'],
   ['split', 'Split solution'],
 ] as const;
@@ -33,15 +33,16 @@ export function solutionPromptOptions(item: CanvasElementState, sources: Solutio
   const raw = count?.[1]?.toLowerCase() ?? count?.[2];
   const outputCount = command.count ?? item.outputCount ?? (raw ? counts[raw] ?? Number(raw) : 2);
   const words = new Set(text.toLowerCase().split(/[^a-z0-9_-]+/));
-  const candidates = sources[0]?.images.filter(image => words.has(image.id.toLowerCase())) ?? [];
-  const replaceImage = replace && (candidates.length > 0 || /\b(?:image|picture|photo|illustration)\b|图|照片/iu.test(text));
+  const materials = [...(sources[0]?.images ?? []), ...(sources[0]?.videos ?? [])];
+  const candidates = materials.filter(image => words.has(image.id.toLowerCase()));
+  const replaceImage = replace && (candidates.length > 0 || /\b(?:image|picture|photo|illustration|video)\b|图|照片|视频/iu.test(text));
   const append = /只追加|仅追加|追加|(?:保留|不修改|不改).{0,24}(?:新增|增加|添加|补充|加入)|(?:新增|添加|补充|增加).{0,20}(?:新图|图片|设计图)|\bappend\b|\badd\b.{0,30}\bnew (?:images?|sections?)\b/iu.test(text);
   const revise = /修改|改成|调整|改善|优化|重做|\b(?:revise|edit|improve|change)\b/iu.test(text) && !append && !recompose && !replaceImage;
   const matching = [split || (raw !== undefined && outputCount > 1) ? 'split' : undefined,
     fuse ? 'fuse' : undefined, recompose ? 'recompose' : undefined, replaceImage ? 'replace' : undefined,
     append ? 'append' : undefined, revise ? 'revise' : undefined].filter((value): value is SolutionTaskInput['operation'] => Boolean(value));
   const eligible = operations.map(([value]) => value).filter(value => sources.length === 1
-    ? value !== 'fuse' && (value !== 'replace' || sources[0]!.images.length > 0)
+    ? value !== 'fuse' && (value !== 'replace' || materials.length > 0)
     : value === 'fuse' && sources.length >= 2 && sources.length <= 8);
   const operation = command.operation ?? inferredOperation ?? (matching.length === 1 ? matching[0] : undefined);
   const candidatesForQuestion: readonly SolutionTaskInput['operation'][] = matching.length ? matching : sources.length === 1 && /增加|加入|丰富|\badd\b/iu.test(text)
@@ -50,10 +51,10 @@ export function solutionPromptOptions(item: CanvasElementState, sources: Solutio
   const choices = !operation && text ? (compatibleChoices.length ? compatibleChoices : eligible) : [];
   const replacement = item.replacement || (candidates.length === 1 ? candidates[0]?.id
     : /主视觉|封面|\b(?:hero|cover)\b/iu.test(text) ? sources[0]?.heroId
-    : sources[0]?.images.length === 1 ? sources[0].images[0]?.id : undefined);
+    : materials.length === 1 ? materials[0]?.id : undefined);
   const countKnown = command.count !== undefined || item.outputCount !== undefined || raw !== undefined;
   const canRun = Boolean(operation && eligible.includes(operation) &&
-    (operation !== 'replace' || sources[0]?.images.some(image => image.id === replacement)) &&
+    (operation !== 'replace' || materials.some(image => image.id === replacement)) &&
     (operation !== 'split' || (countKnown && [2, 3, 4].includes(outputCount))));
   return { operation, outputCount, countKnown, replacement, canRun, choices, eligible };
 }
@@ -75,8 +76,8 @@ export function SolutionPrompt({ item, sources, busy, update, moveInput, resolut
         <legend>{t('How many versions should be created?')}</legend>
         {[2, 3, 4].map(count => <button type="button" key={count} onClick={() => update({ outputCount: count })}>{count}</button>)}
       </fieldset>}
-      {operation === 'replace' && <label>{t('Image to replace')} <select disabled={busy} value={replacement ?? ''} onChange={event => update({ replacement: event.target.value })}>
-        <option value="">{t('Select image')}</option>{sources[0]?.images.map(image => <option key={image.id}>{image.id}</option>)}
+      {operation === 'replace' && <label>{t('Material to replace')} <select disabled={busy} value={replacement ?? ''} onChange={event => update({ replacement: event.target.value })}>
+        <option value="">{t('Select material')}</option>{[...(sources[0]?.images ?? []), ...(sources[0]?.videos ?? [])].map(image => <option key={image.id}>{image.id}</option>)}
       </select></label>}
       <ul className="solution-inputs" aria-label={t('Input versions')}>
         {sources.map((version, index) => <li key={version.id}>
@@ -87,7 +88,7 @@ export function SolutionPrompt({ item, sources, busy, update, moveInput, resolut
         </li>)}
       </ul>
 
-      {operation === 'replace' && !replacement && <small>{t('Select the image to replace.')}</small>}
+      {operation === 'replace' && !replacement && <small>{t('Select the material to replace.')}</small>}
       {operation === 'fuse' && !canRun && <small>{t('Connect two to eight versions to fuse them.')}</small>}
       {sources.length > 8 && !operation && <small>{t('Connect two to eight versions to fuse them.')}</small>}
       {sources.length > 1 && operation && operation !== 'fuse' && <small>{t('This operation needs one solution input.')}</small>}

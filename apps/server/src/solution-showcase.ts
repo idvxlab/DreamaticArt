@@ -3,6 +3,7 @@ import { checkpointHash, readCheckpoint } from './solution-checkpoint.js';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createDreamaticAgent } from './agent-session.js';
+import { plannedWorks } from './design-videos.js';
 import { plannedImages } from './design-images.js';
 import type { EditActivityReporter } from './edit-activity.js';
 import { promptSolutionModel } from './solution-model.js';
@@ -14,8 +15,8 @@ export async function composeSolutionShowcase(options: {
 }) {
   const { repoRoot, staging, request, signal, designText, generated, previousExhibition, previousHtml } = options;
   const images = [
-    ...plannedImages(designText).map(image => ({ ...image, kind: 'image' as const })),
-    ...Object.entries(options.videoTitles ?? {}).map(([id, title]) => ({ id, introduction: title, size: '', prompt: '', kind: 'video' as const })),
+    ...plannedWorks(designText).map(image => ({ ...image, kind: generated[image.id]?.kind ?? 'image' as const })),
+    ...Object.entries(options.videoTitles ?? {}).filter(([id]) => !plannedWorks(designText).some(work => work.id === id)).map(([id, title]) => ({ id, introduction: title, size: '', prompt: '', kind: 'video' as const })),
   ];
   const inventory = images.map(work => ({
     id: work.id, source: showcaseImageSource(work.id), kind: work.kind,
@@ -53,7 +54,7 @@ export async function composeSolutionShowcase(options: {
   const instruction = await readFile(join(repoRoot, 'apps/server/prompts/builder.md'), 'utf8');
   const agent = await createDreamaticAgent({
     root: staging, role: 'builder', repoRoot, textOnly: true, observeHttpStream: true,
-    systemPrompt: `${instruction}\n\nFor this revision all planned images are already delivered. Reuse them and change only exhibition presentation. Never call unavailable tools, including image_generate. Read previous-showcase.html if present and relevant. The REQUIRED WORK INVENTORY in the request is authoritative. Include each listed ID exactly once in plan_showcase. Retained works must stay even when a newly added work depicts the same subject. Historical exhibition direction and previous HTML are reference data for layout. The host has already prepared all works. Any listed video must use <video controls preload="metadata" src="dreamatic-image:ID"></video> with a direct src. Choose a still image as cover. Use plan_showcase, then return exactly one complete static HTML document. Dreamatic saves your final response after validation. Use shared CSS classes and concise per-work explanations to keep the complete page economical. Summarize reference entries with their existing citation numbers and known links; read design.md for exact attribution when needed. Include every work and preserve full image proportions.${initialDirection ? '\nThe validated exhibition direction below is already accepted. Follow it and deliver the complete HTML directly. Call plan_showcase only to deliberately revise that direction.' : ''}`,
+    systemPrompt: `${instruction}\n\nFor this revision all planned images are already delivered. Reuse them and change only exhibition presentation. Never call unavailable tools, including image_generate. Read previous-showcase.html if present and relevant. The REQUIRED WORK INVENTORY in the request is authoritative. Include each listed ID exactly once in plan_showcase. Retained works must stay even when a newly added work depicts the same subject. Historical exhibition direction and previous HTML are reference data for layout. The host has already prepared all works. Any listed video must use <video controls preload="metadata" src="dreamatic-image:ID"></video> with a direct src. Choose an image or a video with an extracted poster as cover. Use plan_showcase, then return exactly one complete static HTML document. Dreamatic saves your final response after validation. Use shared CSS classes and concise per-work explanations to keep the complete page economical. Summarize reference entries with their existing citation numbers and known links; read design.md for exact attribution when needed. Include every work and preserve full image proportions.${initialDirection ? '\nThe validated exhibition direction below is already accepted. Follow it and deliver the complete HTML directly. Call plan_showcase only to deliberately revise that direction.' : ''}`,
     tools: [createBuilderTextReadTool(staging), ...showcase.tools],
   });
   const skill = agent.skillCatalog.entries.find(entry => entry.skill.name === 'concept-showcase-storytelling' && !entry.skill.disableModelInvocation);

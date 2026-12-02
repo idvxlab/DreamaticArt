@@ -8,7 +8,7 @@ export function canvasConnectionIssue(nodes: GraphNode[], edges: CanvasEdge[], s
     return value === 'solution-prompt' ? 'prompt' : value;
   };
   const from = kind(source), to = kind(target);
-  const isInput = (value: string | undefined) => value === 'image' || value === 'solution';
+  const isInput = (value: string | undefined) => value === 'image' || value === 'video' || value === 'solution';
   if (source === target) return 'cycle';
   if (!(((isInput(from) || from === 'video') && to === 'prompt') || (from === 'prompt' && isInput(to)))) return 'incompatible';
   if (edges.some(edge => edge.source === source && edge.target === target)) return 'duplicate';

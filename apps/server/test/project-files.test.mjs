@@ -102,6 +102,10 @@ test('HTTP file routes serve full text, typed media and named originals without 
     assert.equal((await fetch(api + '/content?id=' + encodeURIComponent('../brief.json'))).status, 400);
     assert.equal((await fetch(api + '/content?id=brief.json')).status, 400);
     const videoUrl = api + '/content?id=' + encodeURIComponent('inputs/user-assets/clip.webm');
+    const assetVideoUrl=origin+'/assets/runs/'+session.projectId+'/inputs/user-assets/clip.webm';
+    const assetRange=await fetch(assetVideoUrl,{headers:{Range:'bytes=0-1'}});
+    assert.equal(assetRange.status,206);assert.equal(assetRange.headers.get('Accept-Ranges'),'bytes');assert.equal(assetRange.headers.get('Content-Range'),'bytes 0-1/10');assert.equal(await assetRange.text(),'01');
+    assert.equal((await fetch(assetVideoUrl,{headers:{Range:'bytes=99-'}})).status,416);
     const range = await fetch(videoUrl, { headers: { Range: 'bytes=2-5' } });
     assert.equal(range.status,206); assert.equal(range.headers.get('content-type'),'video/webm'); assert.equal(range.headers.get('content-range'),'bytes 2-5/10'); assert.equal(await range.text(),'2345');
     assert.equal((await fetch(videoUrl,{headers:{Range:'bytes=20-'}})).status,416);

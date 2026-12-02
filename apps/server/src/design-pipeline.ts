@@ -1,3 +1,10 @@
+import { imageOnlyDesign, videoAvailable } from './video-fallback.js';
+import { historicalStageMatches, imagePlanSignature, legacyImagePlans, reusableImage } from './design-reuse.js';
+import { imageEndpoints } from '@dreamatic/project-data/image-endpoints';
+import { imageBatchFailureMessage } from './image-failure.js';
+import { plannedWorks, plannedVideos, validateVideoPlan, validateVideoReferences } from './design-videos.js';
+import { videoContext } from './video-config.js';
+import { generatePlannedVideo } from './video-generation.js';
 import { dimensions, plannedImages, type PlannedImage } from './design-images.js';
 import { snapshotCompletedDesign } from './solution-versions.js';
 export { dimensions, plannedImages, type PlannedImage } from './design-images.js';
@@ -13,7 +20,7 @@ import { recoverBuilderDraft, savedShowcaseDirection, showcaseAssets } from './b
 import { publishCompletionSummary, imageUsageTokens } from './completion-summary.js';
 import { publicWorkflowData } from './workflow-data.js';
 import { createBuilderTextReadTool, createShowcaseTools, normalizeShowcaseHtml, validateShowcaseHtml, showcaseDirectionMarkdown, showcaseImageSource, resolveShowcaseImages, type ShowcaseDirection, type GeneratedShowcaseImage, type ImageReferenceRepair } from './showcase.js';
-import type { ImageProgressItem } from '@dreamatic/project-data/workflow-progress';
+import type { ImageProgressItem, VideoProgressItem } from '@dreamatic/project-data/workflow-progress';
 import { createModelResponseTimer } from './model-response-timer.js';
 import { reviewResearchCitations, reviewDesignCitations, annotateCitationIssues, type CitationReview } from './design-citations.js';
 export { validateCitations } from './design-citations.js';
@@ -34,10 +41,8 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 export const setting = (key: string): string => process.env[key]?.trim() || CONFIG_FIELDS.find(f => f.key === key)?.defaultValue || '';
 /** Resume validity follows design inputs, not the implementation of role instructions. */
 export function stageFingerprint(stage: Stage, request: string, attachments: unknown, prior: string[], _instruction: string): string {
-  const imageInputs = stage === 'designer' || stage === 'builder'
-    ? ['DREAMATIC_IMAGE_MODEL', 'DREAMATIC_IMAGE_BASE_URL', 'DREAMATIC_IMAGE_GENERATION_ENDPOINT', 'DREAMATIC_IMAGE_DEFAULT_SIZE', 'DREAMATIC_IMAGE_CAPABILITIES'].map(setting)
-    : [];
-  return hash(JSON.stringify([2, stage, request, attachments, prior, imageInputs]));
+  // A service/model switch changes how missing work executes, not the approved content.
+  return hash(JSON.stringify([2, stage, request, attachments, prior, []]));
 }
 const checkpoint = (fingerprint: string, output: string) => `v2:${hash(fingerprint + output)}`;
 
@@ -207,6 +212,8 @@ export async function runDesign(options: PipelineOptions) {
   };
   const deliverBuilder = async (text: string, fingerprint: string, images: PlannedImage[], generated: Record<string, GeneratedShowcaseImage>, direction: ShowcaseDirection, previousRepairs: ImageReferenceRepair[] = []) => {
     if (images.some(image => !generated[image.id])) throw new Error('Builder must complete every planned image');
+    const videos=images.filter(image => generated[image.id]?.kind === 'video');
+    if(videos.length > Number(setting('DREAMATIC_VIDEO_MAX_COUNT')) || videos.reduce((sum,v)=>sum+(generated[v.id]?.metadata?.duration ?? 0),0)>Number(setting('DREAMATIC_VIDEO_MAX_TOTAL_SECONDS'))) throw new Error('Delivered videos exceed the configured project budget. Adjust the budget or revise the plan explicitly.');
     const bound = await resolveShowcaseImages(root, normalizeShowcaseHtml(text), direction, generated);
     await validateShowcaseHtml(root, bound.html, direction, generated);
     const repairs = [...previousRepairs, ...bound.repairs];
@@ -216,13 +223,13 @@ export async function runDesign(options: PipelineOptions) {
     const artifactList = images.map(image => ({ ...generated[image.id]!, deliverableId: image.id }));
     const modelUsage = {
       reasoning: STAGES.map(role => ({ role, model: setting(`DREAMATIC_MODEL_${role.toUpperCase()}`) || setting('DREAMATIC_MODEL'), provider: setting('DREAMATIC_BASE_URL') })),
-      generation: [{ model: setting('DREAMATIC_IMAGE_MODEL'), provider: setting('DREAMATIC_IMAGE_BASE_URL'), method: 'image_generate' }]
+      generation: [{ model: setting('DREAMATIC_IMAGE_MODEL'), provider: setting('DREAMATIC_IMAGE_BASE_URL'), method: 'image_generate' }, ...(images.some(i => 'kind' in i && i.kind === 'video') ? [{ model: setting('DREAMATIC_VIDEO_MODEL'), provider: setting('DREAMATIC_VIDEO_BASE_URL'), method: 'video_generate' }] : [])]
     };
     const classification = resolveProjectClassification(JSON.parse(await source(briefPath) || '{}'));
     await atomic(join(root, 'artifacts/artifact-manifest.json'), { ...(classification ? { classification } : {}), schemaVersion: 2, artifacts: artifactList, modelUsage, presentation: { mode: 'gallery', entry: 'artifacts/00-gallery.html' }, showcase: { heroId: direction.heroId, imageIds: direction.works.map(work => work.id), works: direction.works, direction: 'showcase.md' } });
     await saveStageOutput(join(root, 'final/00-index.html'), bound.html);
     const files: Record<string, string> = {};
-    for (const path of ['artifacts/00-gallery.html', 'artifacts/artifact-manifest.json', ...artifactList.map(image => image.path)]) files[path] = createHash('sha256').update(await readFile(join(root, path))).digest('hex');
+    for (const path of ['artifacts/00-gallery.html', 'artifacts/artifact-manifest.json', ...artifactList.flatMap(image => [image.path, ...(image.posterPath ? [image.posterPath] : [])])]) files[path] = createHash('sha256').update(await readFile(join(root, path))).digest('hex');
     return { html: bound.html, files, repairs };
   };
   const status = async (value: string) => { await atomic(join(root, 'run-state.json'), { runId, status: value, stages: Object.fromEntries(STAGES.map((s, i) => [[ 'orchestrator', 'research', 'design', 'build'][i], state.completed[s] ? 'completed' : 'pending'])), updatedAt: new Date().toISOString() }); await bus({ type: 'run_status', status: value }); };
@@ -236,16 +243,54 @@ export async function runDesign(options: PipelineOptions) {
       const prior = await Promise.all(outputs.slice(0, index).map(path => source(join(root, path))));
       const instruction = await readFile(join(repoRoot, 'apps/server/prompts', `${stage}.md`), 'utf8');
       const fingerprint = stageFingerprint(stage, state.request, attachments, prior, instruction);
-      const existing = await source(join(root, outputs[index]!));
+      let existing = await source(join(root, outputs[index]!));
+      const fallbackDesign = async (text: string) => {
+        if (videoAvailable()) return text;
+        const records = JSON.parse(await source(join(root, 'artifacts/generated.json')) || '{}');
+        const retained = new Set<string>();
+        for (const [id, value] of Object.entries(records)) {
+          const record = value as GeneratedShowcaseImage;
+          if (record.kind === 'video' && record.digest && await readFile(join(root, record.path)).then(bytes => createHash('sha256').update(bytes).digest('hex') === record.digest).catch(() => false)) retained.add(id);
+        }
+        if (!/^## Video: /m.test(text)) return text;
+        if (!capability) { capability = await imageCapabilityInfo(signal); sizes = capability.sizes; }
+        const budgetSize = setting('DREAMATIC_IMAGE_DEFAULT_SIZE');
+        const [maxWidth, maxHeight] = dimensions(budgetSize);
+        const fallbackSize = capability.verified ? sizes?.find(size => {
+          const [width, height] = dimensions(size); return width <= maxWidth && height <= maxHeight;
+        }) ?? budgetSize : budgetSize;
+        return imageOnlyDesign(text, fallbackSize, retained);
+      };
+      if (stage === 'designer' && existing) {
+        const adapted = await fallbackDesign(existing);
+        if (adapted !== existing) {
+          existing = adapted;
+          await saveStageOutput(join(root, 'design.md'), existing);
+          // Revalidate the adapted draft and rebuild downstream delivery.
+          await atomic(join(root, '.design-draft.json'), {fingerprint, text: existing});
+          delete state.completed.designer; delete state.completed.builder;
+        }
+      }
       let reusable = Boolean(state.completed[stage] === checkpoint(fingerprint, existing) && existing.trim());
       const saved = state.completed[stage];
       if (!reusable && resume && saved && !saved.startsWith('v2:') && existing.trim()) {
         reusable = await matchesLegacyCheckpoint(root, stage, saved, state.request, attachments, prior, existing, instruction);
         if (reusable) { state.completed[stage] = checkpoint(fingerprint, existing); await atomic(statePath, state); }
       }
+      if (!reusable && resume && saved?.startsWith('v2:') && existing.trim() && ['designer', 'builder'].includes(stage)) {
+        try {
+          const original = JSON.parse(await source(join(root, `.${stage}-output.json`)) || 'null');
+          if (original?.fingerprint && typeof original.text === 'string' && saved === checkpoint(original.fingerprint, existing)
+              && await historicalStageMatches(root, stage, state.request, attachments, prior, original.text)) {
+            reusable = true;
+            state.completed[stage] = checkpoint(fingerprint, existing);
+            await atomic(statePath, state);
+          }
+        } catch { /* Missing provenance must not bless a stale or edited output. */ }
+      }
       if (reusable && stage === 'builder') {
         const records = JSON.parse(await source(join(root, 'artifacts/generated.json')) || '{}');
-        for (const image of plannedImages(prior[2]!)) {
+        for (const image of plannedWorks(prior[2]!)) {
           const record = records[image.id];
           if (!record || !record.digest || await readFile(join(root, record.path)).then(bytes => createHash('sha256').update(bytes).digest('hex')).catch(() => '') !== record.digest) reusable = false;
         }
@@ -264,7 +309,7 @@ export async function runDesign(options: PipelineOptions) {
       invocationId = randomUUID();
       await bus({ type: 'agent_started', agent: stage, invocationId, task: stage });
       if (stage === 'builder' && resume) {
-        const images = plannedImages(prior[2]!);
+        const images = plannedWorks(prior[2]!);
         const generated = JSON.parse(await source(join(root, 'artifacts/generated.json')) || '{}');
         const recovered = await recoverBuilderDraft(root, fingerprint, images, generated);
         if (recovered) {
@@ -283,10 +328,11 @@ export async function runDesign(options: PipelineOptions) {
         const [width, height] = dimensions(size);
         return width <= maxWidth && height <= maxHeight && (!capability?.verified || Boolean(allowed?.includes(size)));
       };
-      if (allowed && !allowed.length) throw new Error('No verified model size fits the image budget. Adjust System Settings.');
+      if (stage === 'designer' && allowed && !allowed.length) throw new Error('No verified model size fits the image budget. Adjust System Settings.');
       const draftPath = join(root, '.design-draft.json');
       let citationNote = '';
-      const checkDesign = (text: string) => {
+      const checkDesign = async (text: string) => {
+        if (videoAvailable()) { validateVideoPlan(text); await validateVideoReferences(root,text); }
         for (const image of plannedImages(text)) if (!acceptsSize(image.size)) throw new Error(`Invalid planned size: ${image.size}`);
       };
 
@@ -319,18 +365,17 @@ export async function runDesign(options: PipelineOptions) {
         try {
           draft = JSON.parse(await source(draftPath) || 'null');
           if (draft && typeof draft.text === 'string' && draft.fingerprint !== fingerprint) {
-            const compatible = await matchesLegacyCheckpoint(root, stage, hash(draft.fingerprint + draft.text), state.request, attachments, prior, draft.text, instruction);
+            const compatible = await matchesLegacyCheckpoint(root, stage, hash(draft.fingerprint + draft.text), state.request, attachments, prior, draft.text, instruction) || (resume && await historicalStageMatches(root, stage, state.request, attachments, prior, draft.text));
             if (compatible) draft.fingerprint = fingerprint;
           }
           if (draft?.fingerprint !== fingerprint || typeof draft.text !== 'string') draft = undefined;
-          if (draft) {
-            const citationReview = reviewDesignCitations(draft.text, prior[1]!);
-            checkDesign(citationReview.text);
-            draftCitationReview = citationReview;
-            draft.text = annotateCitationIssues(citationReview);
-          }
-        } catch { draft = undefined; /* Retain the draft, but regenerate if it still fails validation. */ }
+        } catch { draft = undefined; /* Missing input evidence cannot authorize reuse. */ }
         if (draft) {
+          const citationReview = reviewDesignCitations(await fallbackDesign(draft.text), prior[1]!);
+          // Revalidate the saved draft after applying the unavailable-video fallback.
+          await checkDesign(citationReview.text);
+          draftCitationReview = citationReview;
+          draft.text = annotateCitationIssues(citationReview);
           await saveCitationReview(draftCitationReview!);
           await saveStageOutput(join(root, 'design.md'), draft.text);
           await syncWorkTitle('designer', draft.text);
@@ -340,12 +385,15 @@ export async function runDesign(options: PipelineOptions) {
           continue;
         }
       }
-      const images = stage === 'builder' ? plannedImages(prior[2]!) : [];
+      const images = stage === 'builder' ? plannedWorks(prior[2]!) : [];
+      const stills = images.filter(image => !('kind' in image) || image.kind !== 'video');
+      const videos = stage === 'builder' ? plannedVideos(prior[2]!) : [];
       let generationWrites = Promise.resolve();
-      const generated: Record<string, { signature: string; path: string; method: string; digest: string }> = JSON.parse(await source(join(root, 'artifacts/generated.json')) || '{}');
+      const generated: Record<string, GeneratedShowcaseImage & { signature: string; method: string; planSignature?: string; generationModel?: {model: string; provider: string} }> = JSON.parse(await source(join(root, 'artifacts/generated.json')) || '{}');
+      const legacyPlans = stage === 'builder' && Object.values(generated).some(record => !record.planSignature) ? await legacyImagePlans(root) : new Map();
       const restoredDirection = stage === 'builder' && resume ? await savedShowcaseDirection(root, fingerprint, images, generated) : undefined;
       const exhibitionContext = stage === 'builder'
-        ? `\n\nExhibition material inventory (exact prompts are already in design.md above; existing works are reused by image_generate):\n${JSON.stringify(images.map(image => ({ id: image.id, introduction: image.introduction, size: image.size, source: showcaseImageSource(image.id), generated: Boolean(generated[image.id]) })), null, 2)}\n${await source(join(root, 'artifacts/00-gallery.html')) ? 'An existing exhibition is available at artifacts/00-gallery.html. Read it to identify content/sequence weaknesses before redesigning; preserve useful explanation, not its template.' : 'No earlier exhibition exists. Build the structure from the works and concept.'}`
+        ? `\n\nExhibition material inventory (exact prompts are already in design.md above; existing works are reused by image_generate):\n${JSON.stringify(images.map(image => ({ id: image.id, introduction: image.introduction, kind: 'kind' in image ? image.kind : 'image', size: image.size, source: showcaseImageSource(image.id), generated: Boolean(generated[image.id]) })), null, 2)}\n${await source(join(root, 'artifacts/00-gallery.html')) ? 'An existing exhibition is available at artifacts/00-gallery.html. Read it to identify content/sequence weaknesses before redesigning; preserve useful explanation, not its template.' : 'No earlier exhibition exists. Build the structure from the works and concept.'}`
         : '';
       const showcase = stage === 'builder' ? createShowcaseTools({ root, images, generated,
         ...(restoredDirection ? { initialDirection: restoredDirection } : {}),
@@ -400,31 +448,29 @@ export async function runDesign(options: PipelineOptions) {
       const imageAttempts: Record<string, number> = {};
       let pendingImages: { saved: number; total: number; failed: Array<{ id: string; attempts: number; error: ImageFailure }>; message: string } | undefined;
       if (stage === 'builder') tools.push({ name: 'image_generate', label: 'Generate design image', description: 'Generate planned images with bounded provider retries. Returns a complete success/failure receipt; failures pause the stage for explicit user retry. Existing matching images are reused. Returns stable dreamatic-image:ID sources for img and full-resolution links; Dreamatic resolves physical files on delivery.', parameters: Type.Object({ ids: Type.Array(Type.String()) }), executionMode: 'sequential', async execute(toolCallId, params) {
-        const reportImages = () => bus({ type: 'agent_progress', agent: stage, invocationId, toolCallId, total: images.length, imageItems: structuredClone(imageItems), output: 'Image generation progress' });
+        const reportImages = () => bus({ type: 'agent_progress', agent: stage, invocationId, toolCallId, total: stills.length, imageItems: structuredClone(imageItems), output: 'Image generation progress' });
         if (pendingImages) return { content: [{ type: 'text', text: pendingImages.message }], details: pendingImages };
         const ids = [...new Set((params as { ids: string[] }).ids)];
         const imageLocation = (image: PlannedImage) => {
           const signature = hash(JSON.stringify([image, setting('DREAMATIC_IMAGE_MODEL'), setting('DREAMATIC_IMAGE_BASE_URL'), setting('DREAMATIC_IMAGE_GENERATION_ENDPOINT')]));
           return { signature, path: `artifacts/${image.id}-${signature.slice(0,12)}.png` };
         };
-        const cached = async (image: PlannedImage) => {
-          const { signature, path } = imageLocation(image), record = generated[image.id];
-          return record?.signature === signature && record.path === path && await readFile(join(root, path)).then(bytes => createHash('sha256').update(bytes).digest('hex')).catch(() => '') === record.digest;
-        };
-        for (const image of images) {
+        const cached = (image: PlannedImage) => reusableImage(root, image, generated[image.id], legacyPlans, imageLocation(image).signature);
+        for (const image of stills) {
           imageItems[image.id] ??= { state: 'queued', label: image.id.replaceAll('-', ' ').replaceAll('_', ' ') };
           if (await cached(image)) imageItems[image.id] = { ...imageItems[image.id], state: 'saved', ok: true, path: `runs/${runId}/${generated[image.id]!.path}`, reused: true };
         }
+        await atomic(join(root, 'artifacts/generated.json'), generated);
         await reportImages();
         const generate = async (imageId: string) => {
-        const image = images.find(i => i.id === imageId); if (!image) throw new Error('Unknown planned image');
-        if (!acceptsSize(image.size)) throw new Error('Planned image violates verified size or budget');
+        const image = stills.find(i => i.id === imageId); if (!image) throw new Error('Unknown planned image');
         const { signature, path } = imageLocation(image);
         if (await cached(image)) {
-          imageItems[image.id] = { ...imageItems[image.id], ok: true, state: 'saved', path: `runs/${runId}/${path}`, reused: true };
+          imageItems[image.id] = { ...imageItems[image.id], ok: true, state: 'saved', path: `runs/${runId}/${generated[image.id]!.path}`, reused: true };
           await reportImages();
           return { content: [{ type: 'text', text: showcaseImageSource(image.id) }], details: {} };
         }
+        if (!acceptsSize(image.size)) throw new Error(`The current image model or budget does not support the saved design size ${image.size}. The design and completed images are retained; adjust Settings or explicitly revise the plan.`);
         const release = await imageSlot(signal);
         const started = Date.now();
         imageItems[image.id] = { label: image.id.replaceAll('-', ' ').replaceAll('_', ' '), state: 'generating', startedAt: new Date(started).toISOString() };
@@ -438,7 +484,7 @@ export async function runDesign(options: PipelineOptions) {
           imageItems[image.id] = { ...imageItems[image.id], startedAt: attemptStartedAt };
           await reportImages();
           return requestImage({
-            url: setting('DREAMATIC_IMAGE_GENERATION_ENDPOINT') || `${setting('DREAMATIC_IMAGE_BASE_URL').replace(/\/$/, '')}/images/generations`,
+            url: imageEndpoints(process.env).generation.url,
             apiKey: setting('DREAMATIC_IMAGE_API_KEY') || setting('DREAMATIC_API_KEY'),
             model: setting('DREAMATIC_IMAGE_MODEL'), prompt: image.prompt, size: image.size,
             responseFormat: setting('DREAMATIC_IMAGE_RESPONSE_FORMAT'),
@@ -458,7 +504,7 @@ export async function runDesign(options: PipelineOptions) {
         const { bytes } = attemptResult.value;
         await writeFile(join(root, path), bytes);
         await recordSuccessfulImageSize(image.size);
-        generated[image.id] = { signature, path, method: 'image_generate', digest: createHash('sha256').update(bytes).digest('hex') };
+        generated[image.id] = { signature, planSignature: imagePlanSignature(image), generationModel: {model: setting('DREAMATIC_IMAGE_MODEL'), provider: setting('DREAMATIC_IMAGE_BASE_URL')}, path, method: 'image_generate', digest: createHash('sha256').update(bytes).digest('hex') };
         generationWrites = generationWrites.then(() => atomic(join(root, 'artifacts/generated.json'), generated));
         await generationWrites;
         imageItems[image.id] = { ...imageItems[image.id], ok: true, state: 'saved', path: `runs/${runId}/${path}`, durationMs: Date.now() - started, reused: false };
@@ -486,20 +532,57 @@ export async function runDesign(options: PipelineOptions) {
         const fatal = settled.find(result => result.status === 'rejected');
         if (fatal?.status === 'rejected') throw fatal.reason;
         const saved: string[] = [];
-        for (const image of images) if (await cached(image)) saved.push(image.id);
-        const missing = images.filter(image => !saved.includes(image.id)).map(image => image.id);
-        const receipt = { total: images.length, saved, missing, failed: failures };
+        for (const image of stills) if (await cached(image)) saved.push(image.id);
+        const missing = stills.filter(image => !saved.includes(image.id)).map(image => image.id);
+        const receipt = { total: stills.length, saved, missing, failed: failures };
         await atomic(join(root, '.image-generation-state.json'), { fingerprint, invocationId, ...receipt });
         if (failures.length) {
-          const message = `Image generation paused: ${saved.length}/${images.length} images saved. Needs retry: ${failures.map(item => `${(images.find(image => image.id === item.id)?.introduction || item.id).replace(/\[\d+(?:[,–—-]\d+)*\]/g, '').split(/[。.!?\n]/)[0]!.trim().slice(0, 80)} (${item.error.code}, ${item.attempts} attempt(s))`).join('; ')}. Successful images are retained. Check the image service/settings, then Continue workflow to retry only missing images.`;
-          pendingImages = { saved: saved.length, total: images.length, failed: failures, message };
+          const message = imageBatchFailureMessage(saved.length,stills.length,failures.map(item=>({
+            ...item,label:(stills.find(image=>image.id===item.id)?.introduction || item.id).replace(/\[\d+(?:[,–—-]\d+)*\]/g,'').split(/[。.!?\n]/)[0]!.trim().slice(0,80)
+          })));
+          pendingImages = { saved: saved.length, total: stills.length, failed: failures, message };
           await bus({ type: 'image_batch_result', id: `${runId}-image-generation`, summary: 'Image generation paused', detail: message });
         } else if (!missing.length) {
           await bus({ type: 'image_batch_result', id: `${runId}-image-generation`, summary: 'Design images ready', detail: `All ${saved.length} design images are saved. Continuing exhibition production.` });
         }
-        return { content: [{ type: 'text', text: results.join('\n') + '\n' + JSON.stringify(receipt) + (failures.length ? '\nAutomatic retry budget reached. The workflow is pausing for user retry; do not call image_generate or plan_showcase again.' : '') }], details: receipt };
+        return { content: [{ type: 'text', text: results.join('\n') + '\n' + JSON.stringify(receipt) + (failures.length ? '\nImage generation stopped after provider errors. Read the failure reason and resolve it before user retry; do not call image_generate or plan_showcase again.' : '') }], details: receipt };
 
       } });
+      let videoFailure: Error | undefined;
+      const videoItems: Record<string, VideoProgressItem> = Object.fromEntries(videos.map(video => [video.id, {state: 'queued', label: video.title || video.id}]));
+      if (stage === 'builder' && videos.length && videoAvailable()) tools.push({ name: 'video_generate', label: 'Generate planned videos',
+        description: 'Generate exact Designer video plans by ids, after reference images. Saved tasks resume; successes are reused. Returns stable sources. Never rewrite prompts.',
+        parameters: Type.Object({ ids: Type.Array(Type.String(), { minItems: 1 }) }), executionMode: 'sequential',
+        async execute(toolCallId, params) {
+          const reportVideos = () => bus({type: 'agent_progress', agent: stage, invocationId, toolCallId, videoTotal: videos.length, videoItems: structuredClone(videoItems), output: 'Video generation progress'});
+          const receipts: string[] = [];
+          validateVideoPlan(prior[2]!);
+          await reportVideos();
+          for (const id of [...new Set((params as { ids: string[] }).ids)]) {
+            const video = videos.find(v => v.id === id); if (!video) throw new Error('Unknown planned video');
+            const startedAt = new Date().toISOString();
+            videoItems[id] = {...videoItems[id]!, state: 'submitting', startedAt};
+            await reportVideos();
+            try {
+              generated[id] = await generatePlannedVideo(root, video, generated, signal, async task => {
+                const state = task.status === 'succeeded' ? 'saved' : task.status === 'failed' ? 'failed' : task.status;
+                videoItems[id] = {...videoItems[id]!, state, ...(task.progress !== undefined ? {progress: task.progress} : {})};
+                if (task.progress === undefined) delete videoItems[id]!.progress;
+                await reportVideos();
+              });
+              videoItems[id] = {...videoItems[id]!, state: 'saved', progress: 100, durationMs: Date.now() - Date.parse(startedAt)};
+              await reportVideos();
+            } catch(error) {
+              videoItems[id] = {...videoItems[id]!, state: signal.aborted ? 'cancelled' : 'failed', durationMs: Date.now() - Date.parse(startedAt)};
+              await reportVideos();
+              videoFailure=error instanceof Error ? error : new Error(String(error)); throw videoFailure;
+            }
+            await atomic(join(root, 'artifacts/generated.json'), generated);
+            receipts.push(`${id}: ${showcaseImageSource(id)} (video; poster ../${generated[id]!.posterPath})`);
+          }
+          return { content: [{ type: 'text', text: receipts.join('\n') }], details: {} };
+        }
+      });
       // Image 1/2 refer to this message's attachments first, then the existing project inventory.
       const messageImageIds = (options.images ?? []).flatMap(image => { const index = attachments.findIndex(saved => saved.data === image.data && saved.mimeType === image.mimeType); return index >= 0 ? [`attachment:${index}`] : []; });
       const materialInventory = stage === 'orchestrator' ? await editorMaterials(workspaceDir, runId, messageImageIds) : [];
@@ -536,17 +619,18 @@ export async function runDesign(options: PipelineOptions) {
         if (event.type === 'tool_execution_start') {
           void bus({ type: 'tool_started', agent: stage, invocationId, toolCallId: event.toolCallId, toolName: event.toolName, input: JSON.stringify(event.args) });
         } else if (event.type === 'tool_execution_end') {
-          if ((event.toolName === 'ask_user' && question && !event.isError) || (event.toolName === 'image_generate' && pendingImages)) void session.abort();
+          if ((event.toolName === 'ask_user' && question && !event.isError) || (event.toolName === 'image_generate' && pendingImages) || (event.toolName === 'video_generate' && videoFailure)) void session.abort();
           void bus({ type: 'tool_finished', agent: stage, invocationId, toolCallId: event.toolCallId, toolName: event.toolName, isError: event.isError, output: JSON.stringify(event.result) });
         }
       });
       const abort = () => { void session.abort(); }; signal.addEventListener('abort', abort, { once: true });
       let result: string;
       try {
-        await prompt(`User request:\n${state.request}${stage === 'orchestrator' ? '\n\nEditable project materials (use edit_materials for image editing):\n' + await editorInventory(workspaceDir, runId, materialInventory) : ''}\n\n${prior.map((doc,i) => `--- ${outputs[i]} ---\n${doc}`).join('\n\n')}\n\n${allowed ? `${capability?.verified ? 'Verified supported sizes within current budget (not necessarily exhaustive)' : 'Model size capability is UNKNOWN. Choose WIDTHxHEIGHT within the configured ceiling, which is only a budget, not detected model support or a model maximum; Builder will validate through actual generation. Unverified ceiling'}: ${allowed.join(', ')}` : ''}${['designer', 'builder'].includes(stage) ? '\n\nReference verification report (advisory, never a reason to stop):\n' + await source(join(root, '.citation-report.json')) : ''}${exhibitionContext}${restoredDirection ? '\nA validated exhibition direction from the earlier attempt is restored. Preserve it; repair the saved .builder-output.json HTML instead of starting the exhibition over. Call plan_showcase only if you need to change the direction.' : ''}`, { images: (stage === 'builder' ? [] : attachments).map(image => ({ type: 'image' as const, data: image.data.replace(/^data:[^,]+,/, ''), mimeType: image.mimeType })) });
+        await prompt(`User request:\n${state.request}${stage === 'orchestrator' ? '\n\nEditable project materials (use edit_materials for image editing):\n' + await editorInventory(workspaceDir, runId, materialInventory) : ''}\n\n${prior.map((doc,i) => `--- ${outputs[i]} ---\n${doc}`).join('\n\n')}\n\n${allowed ? `${capability?.verified ? 'Verified supported sizes within current budget (not necessarily exhaustive)' : 'Model size capability is UNKNOWN. Choose WIDTHxHEIGHT within the configured ceiling, which is only a budget, not detected model support or a model maximum; Builder will validate through actual generation. Unverified ceiling'}: ${allowed.join(', ')}` : ''}${['designer', 'builder'].includes(stage) ? '\n\nReference verification report (advisory, never a reason to stop):\n' + await source(join(root, '.citation-report.json')) : ''}${exhibitionContext}${stage === 'designer' ? '\n\nExisting project image paths available for video references:\n' + materialInventory.filter(file => file.path && /^(png|jpe?g|webp)$/.test(file.kind)).map(file => `${file.path}: ${file.title}`).join('\n') : ''}\n\nVideo configuration and budget:\n${videoContext()}${restoredDirection ? '\nA validated exhibition direction from the earlier attempt is restored. Preserve it; repair the saved .builder-output.json HTML instead of starting the exhibition over. Call plan_showcase only if you need to change the direction.' : ''}`, { images: (stage === 'builder' ? [] : attachments).map(image => ({ type: 'image' as const, data: image.data.replace(/^data:[^,]+,/, ''), mimeType: image.mimeType })) });
         signal.throwIfAborted();
         if (!pendingImages && responseTimer.failure) throw new Error(`Model response timeout (${responseTimer.failure}); tool execution time is excluded. Resume to retry this stage`);
         result = session.getLastAssistantText() || '';
+        if (videoFailure) throw videoFailure;
         if (!question && !pendingImages && session.messages.some(m => m.role === 'assistant' && (m.stopReason === 'error' || m.stopReason === 'aborted'))) throw new Error('Model execution failed; resume to retry this stage');
       } finally {
         flushProgress(); responseTimer.dispose(); signal.removeEventListener('abort', abort); session.dispose(); options.onSession?.(undefined); await busWrites;
@@ -582,9 +666,10 @@ export async function runDesign(options: PipelineOptions) {
         result = citationReview.text;
       }
       if (stage === 'designer') {
+        result = await fallbackDesign(result);
         await atomic(draftPath, { fingerprint, text: result, ...(pendingClassification ? { classification: pendingClassification } : {}) });
         const citationReview = reviewDesignCitations(result, prior[1]!);
-        checkDesign(citationReview.text);
+        await checkDesign(citationReview.text);
         await saveCitationReview(citationReview);
         result = annotateCitationIssues(citationReview);
       }
@@ -604,12 +689,12 @@ export async function runDesign(options: PipelineOptions) {
       await bus({ type: 'agent_finished', agent: stage, invocationId, output: `Completed and saved: ${outputs[index]}` + (citationNote ? `\n${citationNote}` : '') + (deliveryNote ? `\n${deliveryNote}` : ''), artifactRefs: [`runs/${runId}/${outputs[index]}`] });
     }
     await busWrites;
-    const deliveredImages = plannedImages(await source(join(root, 'design.md')));
+    const deliveredImages = plannedWorks(await source(join(root, 'design.md')));
     const delivered = JSON.parse(await source(join(root, 'artifacts/generated.json')) || '{}');
     await publishCompletionSummary({ root, runId, completionKey: state.completed.builder!, save: atomic, emit: bus,
       deliverables: [
         { kind: 'page', path: 'final/00-index.html', label: 'Showcase page' },
-        ...deliveredImages.map(image => ({ kind: 'image' as const, path: delivered[image.id].path as string,
+        ...deliveredImages.map(image => ({ kind: 'kind' in image && image.kind === 'video' ? 'video' as const : 'image' as const, path: delivered[image.id].path as string,
           label: image.introduction.replace(/\[\d+(?:[,–—-]\d+)*\]/g, '').split(/[。.!?\n]/)[0]?.trim().slice(0, 60) || image.id })),
         ...[['intent.md', 'Intent brief'], ['research.md', 'Research findings'], ['design.md', 'Design proposal'], ['showcase.md', 'Exhibition direction']].map(([path, label]) => ({ kind: 'document' as const, path: path!, label: label! }))
       ] });

@@ -87,3 +87,33 @@ test('edit transport supports explicit response formats, downloads and cancellat
  const result=await requestImage({...base,url:origin,image:{bytes:Buffer.from('source'),filename:'source.png',mimeType:'image/png'},responseFormat:'url',signal:new AbortController().signal});
  assert.equal(result.bytes.toString(),'edited bytes');
 });
+
+test('quota errors retain safe provider reason, request ID and action, and do not retry even on 429',async t=>{
+ let calls=0;
+ const message='预扣费额度失败, 用户剩余额度: ¥0.092308, 需要预扣费额度: ¥0.180000 (request id: quota-request-1)';
+ const url=await server(t,(req,res)=>{calls++;res.writeHead(429,{'Content-Type':'application/json'});res.end(JSON.stringify({error:{code:'insufficient_user_quota',message}}));});
+ const result=await retryImage(()=>requestImage({...base,url,signal:new AbortController().signal}),{maxAttempts:3,signal:new AbortController().signal,sleep:async()=>assert.fail('quota failures must not back off/retry')});
+ assert.equal(calls,1);assert.equal(result.ok,false);assert.equal(result.error.code,'HTTP_429');assert.equal(result.error.providerCode,'insufficient_user_quota');assert.equal(result.error.requestId,'quota-request-1');assert.match(result.error.providerMessage,/¥0.092308.*¥0.180000/);assert.match(result.error.action,/balance.*quota/);assert.equal(result.error.retryable,false);assert.equal(result.error.message.match(/quota-request-1/g).length,1);
+});
+test('provider message allowlist redacts keys, echoed prompts and media without storing the whole response',async t=>{
+ const prompt='PRIVATE REQUEST IMAGE PROMPT';
+ const url=await server(t,(req,res)=>{res.writeHead(403,{'Content-Type':'application/json','x-request-id':'request-safe'});res.end(JSON.stringify({error:{code:'permission_denied',message:`Request denied. key=test-key Bearer sk-very-private-key; prompt=${prompt}; data:image/png;base64,SECRETMEDIA==; https://cdn.example/a?signature=SIGNEDSECRET`,request_body:'PRIVATE BODY'},secret:'DO_NOT_PUBLISH',prompt}));});
+ await assert.rejects(requestImage({...base,prompt,url,signal:new AbortController().signal}),error=>{
+  const value=JSON.stringify(error.failure);assert.match(value,/Request denied/);assert.match(value,/permission_denied/);assert.equal(error.failure.requestId,'request-safe');
+  for(const text of ['test-key','sk-very-private-key',prompt,'SECRETMEDIA','SIGNEDSECRET','DO_NOT_PUBLISH','PRIVATE BODY'])assert.ok(!value.includes(text),text);
+  assert.match(error.failure.action,/permissions or limits/);return true;
+ });
+});
+test('malformed, HTML, huge or stalled error responses preserve HTTP status with bounded diagnostics',async t=>{
+ const url=await server(t,(req,res)=>{res.writeHead(403,{'Content-Type':req.url==='/html'?'text/html':'application/json'});if(req.url==='/html')return res.end('<html>SECRET HTML ERROR</html>');if(req.url==='/huge')return res.end(JSON.stringify({error:{message:'x'.repeat(20000)}}));if(req.url==='/slow'){res.flushHeaders();res.write('{');return;}res.end('{broken json');});
+ for(const path of ['/html','/huge','/slow','/broken']){
+  const started=Date.now();await assert.rejects(requestImage({...base,url:url+path,signal:new AbortController().signal}),error=>{assert.equal(error.failure.code,'HTTP_403');assert.equal(error.failure.providerMessage,undefined);assert.ok(!error.message.includes('SECRET'));return true;});assert.ok(Date.now()-started<2500);
+ }
+});
+test('batch pause message includes reasons and deduplicates recovery instructions without claiming attempts were exhausted',async()=>{
+ const {providerImageFailure,imageBatchFailureMessage}=await import('../dist/image-failure.js');
+ const error=providerImageFailure(403,'generation',{error:{code:'insufficient_user_quota',message:'余额不足：¥0.092308，需要¥0.180000'}},null,[]);
+ const text=imageBatchFailureMessage(7,9,[{label:'Garden',attempts:1,error},{label:'Playground',attempts:1,error}]);
+ assert.match(text,/7\/9 images saved/);assert.match(text,/Garden.*HTTP_403/);assert.match(text,/余额不足/);assert.match(text,/Continue workflow/);assert.equal(text.match(/Add sufficient credit/g).length,1);assert.doesNotMatch(text,/budget reached|budget exhausted/);
+ const download=providerImageFailure(403,'download',{error:{message:'Expired object URL'}},null,[]);assert.match(download.action,/downloaded.*expired/);assert.doesNotMatch(download.action,/balance/);
+});

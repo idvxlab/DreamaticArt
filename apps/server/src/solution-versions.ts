@@ -2,6 +2,7 @@ import { HTML_CONTENT_TYPES, physicalRunFile } from '@dreamatic/project-data';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
+import { plannedWorks } from './design-videos.js';
 import { plannedImages } from './design-images.js';
 import { showcaseDirectionMarkdown, type ShowcaseDirection, type ShowcaseWork, validateShowcaseDirection, validateShowcaseHtml, type GeneratedShowcaseImage } from './showcase.js';
 
@@ -26,7 +27,7 @@ export interface SolutionVersion {
   coverPath: string;
   heroId: string;
   images: Array<{ id: string; path: string }>;
-  videos?: Array<{ id: string; path: string; title: string }>;
+  videos?: Array<{ id: string; path: string; title: string; posterPath?: string }>;
   works?: ShowcaseWork[];
   files: Record<string, string>;
 }
@@ -74,16 +75,17 @@ async function collectDelivery(root: string) {
   const html = await read(root, page);
   const manifest = JSON.parse((await read(root, manifestPath)).toString('utf8'));
   if (manifest.presentation?.mode !== 'gallery' || !Array.isArray(manifest.artifacts)) return;
-  const planned = plannedImages(designBytes.toString('utf8'));
+  const planned = plannedWorks(designBytes.toString('utf8'));
   const generated: Record<string, GeneratedShowcaseImage> = Object.create(null);
   const files = new Map([[design, designBytes], [page, html]]);
   for (const { id } of planned) {
     const asset = manifest.artifacts.find((entry: { deliverableId?: string }) => entry?.deliverableId === id);
-    if (typeof asset?.path !== 'string' || !/^artifacts\/[a-zA-Z0-9_-]+\.(png|jpe?g|webp|gif)$/iu.test(asset.path) || files.has(asset.path)) return;
+    if (typeof asset?.path !== 'string' || !/^artifacts\/[a-zA-Z0-9_-]+\.(png|jpe?g|webp|gif|mp4|webm|mov)$/iu.test(asset.path) || files.has(asset.path)) return;
     const bytes = await read(root, asset.path);
     const digest = hash(bytes);
     if (digest !== asset.digest) return;
-    generated[id] = { path: asset.path, digest };
+    generated[id] = { path: asset.path, digest, ...(asset.kind === 'video' ? {kind: 'video' as const} : {}), ...(asset.posterPath ? {posterPath: asset.posterPath, posterDigest: asset.posterDigest} : {}) };
+    if (asset.posterPath) { const poster = await read(root, asset.posterPath); if (hash(poster) !== asset.posterDigest) throw new Error('Invalid poster'); files.set(asset.posterPath, poster); }
     files.set(asset.path, bytes);
   }
 
@@ -117,7 +119,7 @@ async function collectDelivery(root: string) {
       }
     }
   }
-  return { files, exhibitionStatus, heroId, images: ids.map(id => ({ id, path: generated[id]!.path })), coverPath: generated[heroId]!.path };
+  return { files, exhibitionStatus, heroId, images: ids.filter(id => generated[id]!.kind !== 'video').map(id => ({ id, path: generated[id]!.path })), videos: ids.filter(id => generated[id]!.kind === 'video').map(id => ({ id, path: generated[id]!.path, title: planned.find(w => w.id === id)?.introduction ?? id, ...(generated[id]!.posterPath ? {posterPath: generated[id]!.posterPath!} : {}) })), works: curated?.works, coverPath: generated[heroId]!.posterPath ?? generated[heroId]!.path };
 }
 
 /** Import only completed deliveries. Layout and task state never determine version identity. */
@@ -139,7 +141,7 @@ export async function snapshotCompletedDesign(workspace: string, runId: string) 
     createdAt: typeof state.updatedAt === 'string' ? state.updatedAt : new Date().toISOString(),
     parentIds: [], designPath: design, showcasePath: page, coverPath: delivery.coverPath, heroId: delivery.heroId,
     ...(delivery.files.has(exhibition) ? { exhibitionPath: exhibition } : {}),
-    exhibitionStatus: delivery.exhibitionStatus, images: delivery.images, files
+    exhibitionStatus: delivery.exhibitionStatus, images: delivery.images, videos: delivery.videos, ...(delivery.videos.length && delivery.works ? {works:delivery.works} : {}), files
   };
   await publishVersion(root, version, delivery.files);
 }
@@ -270,7 +272,7 @@ export async function publishSolutionBatch(input: {
       const { designText, html, direction, generated, staging } = delivery;
       const assets = direction.works.map(({ id }) => ({ id, path: generated[id]!.path }));
       const images = assets.filter(({ id }) => generated[id]!.kind !== 'video');
-      const videos = assets.filter(({ id }) => generated[id]!.kind === 'video').map(asset => ({ ...asset, title: delivery.videoTitles?.[asset.id] ?? asset.id }));
+      const videos = assets.filter(({ id }) => generated[id]!.kind === 'video').map(asset => ({ ...asset, title: delivery.videoTitles?.[asset.id] ?? generated[asset.id]!.title ?? asset.id, ...(generated[asset.id]!.posterPath ? {posterPath: generated[asset.id]!.posterPath} : {}) }));
       const id = outputIds[index]!;
       const target = join(temporary, id);
       const files: Record<string, string> = Object.create(null);
@@ -291,11 +293,19 @@ export async function publishSolutionBatch(input: {
         await writeFile(destination, bytes);
         files[path] = checksum;
       }
+      for (const { id } of assets) {
+        const asset = generated[id]!;
+        if (asset.posterPath) {
+          const poster = await read(staging, asset.posterPath);
+          if (hash(poster) !== asset.posterDigest) throw new Error('Staged poster changed');
+          await writeFile(join(target, asset.posterPath), poster); files[asset.posterPath] = hash(poster);
+        }
+      }
       const title = /^#\s+(.+)$/mu.exec(designText)?.[1]?.trim() || parents[0]!.title;
       const version: SolutionVersion = {
         id, runId, title, createdAt, parentIds: parents.map(parent => parent.id), taskId,
         designPath: design, showcasePath: page, exhibitionPath: exhibition, exhibitionStatus: 'original',
-        coverPath: generated[direction.heroId]!.path, heroId: direction.heroId, images, ...(videos.length ? { videos } : {}), works: direction.works,
+        coverPath: generated[direction.heroId]!.posterPath ?? generated[direction.heroId]!.path, heroId: direction.heroId, images, ...(videos.length ? { videos } : {}), works: direction.works,
         files
       };
       await writeFile(join(target, 'version.json'), JSON.stringify(version, null, 2));

@@ -91,17 +91,17 @@ export async function prepareProjectExport(workspaceDir: string, runId: string, 
       presentation: { mode: "gallery", entry: "artifacts/00-gallery.html" },
       artifacts: [...version.images, ...(version.videos ?? [])].map(item => ({
         deliverableId: item.id, path: item.path, digest: version.files[item.path],
-        kind: 'title' in item ? 'video' : 'image',
+        kind: 'title' in item ? 'video' : 'image', ...('posterPath' in item && typeof item.posterPath === 'string' && item.posterPath ? {posterPath:item.posterPath,posterDigest:version.files[item.posterPath]} : {}),
       })),
     } : JSON.parse(await readFile(join(packageDir, manifestPath), "utf8").catch(() => "{}"));
     if (version) {
       const snapshotFiles: [string, string][] = [
         [version.showcasePath, manifest.presentation.entry],
         [version.designPath, "design.md"],
-        ...manifest.artifacts.map((item: { path: string }): [string, string] => [item.path, item.path]),
+        ...manifest.artifacts.flatMap((item: { path: string; posterPath?: string }): [string, string][] => [[item.path, item.path], ...(item.posterPath ? [[item.posterPath,item.posterPath] as [string,string]] : [])]),
       ];
       if (version.exhibitionPath) snapshotFiles.push([version.exhibitionPath, "showcase.md"]);
-      if (manifest.artifacts.some((item: { path: string }) => !/^artifacts\/[\w-]+\.(?:png|jpe?g|webp|gif|mp4|webm)$/iu.test(item.path))) throw new Error("Invalid solution media path");
+      if (manifest.artifacts.some((item: { path: string }) => !/^artifacts\/[\w-]+\.(?:png|jpe?g|webp|gif|mp4|webm|mov)$/iu.test(item.path))) throw new Error("Invalid solution media path");
       for (const [source, target] of snapshotFiles) {
         const { bytes } = await readSolutionFile(workspaceDir, runId, version.id, source);
         await mkdir(dirname(join(packageDir, target)), { recursive: true });

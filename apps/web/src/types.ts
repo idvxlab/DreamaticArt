@@ -29,6 +29,7 @@ export interface ClarificationRequest {
 
 export interface Asset {
   path: string;
+  posterPath?: string;
   kind: string;
   role: "reference" | "generated" | "edited" | "showcase" | "other";
   size: number;
@@ -121,6 +122,7 @@ export interface WorkflowEvent {
   children?: WorkflowEvent[];
   updatedAt?: string;
   completion?: import("@dreamatic/project-data").CompletionSummary;
+  videoProgress?: import("@dreamatic/project-data/workflow-progress").VideoProgress;
   imageProgress?: import("@dreamatic/project-data/workflow-progress").ImageProgress;
   actionCount?: number;
   agent?: string;

@@ -78,7 +78,12 @@ function WorkflowNode({ event, nested = false }: { event: WorkflowEvent; nested?
     return <div className={`workflow-message-row ${user ? "user" : "assistant"}`}>
       <div className="workflow-message-bubble">
         <small>{user ? t("You") : t(event.actor)}{at ? ` · ${at}` : ""}</small>
-        {event.completion ? <CompletionSummary summary={event.completion} /> : event.detail && <p>{event.detail}</p>}
+        {event.completion ? <CompletionSummary summary={event.completion} /> : event.detail && <p>{event.label === 'Image generation paused' ? event.detail.split('\n').map(line => {
+          const counts = /^Image generation paused: (\d+)\/(\d+) images saved\.$/.exec(line);
+          if (counts) return t('Image generation paused: {saved}/{total} images saved.').replace('{saved}', counts[1]!).replace('{total}', counts[2]!);
+          if (line.startsWith('  Request ID: ')) return `  ${t('Request ID')}: ${line.slice(14)}`;
+          return t(line).replace(/(\d+) attempt\(s\)/g, (_match, count: string) => t('{count} attempt(s)').replace('{count}', count));
+        }).join('\n') : event.detail}</p>}
         {entry && runId ? <div className="workflow-file-links">
           <a href={assetUrl(entry)} target="_blank" rel="noreferrer">{t("View project")}<ExternalLink size={10} /></a>
           <a href={`/api/runs/${encodeURIComponent(runId)}/export`}>{t("Download project")}</a>

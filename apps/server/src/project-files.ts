@@ -8,6 +8,7 @@ export interface ProjectFile {
   id: string;
   title: string;
   editId?: string; targetDimensions?: {width:number;height:number}; outputDimensions?: {width:number;height:number}; requestSize?: string; dimensionStatus?: 'exact' | 'same-ratio' | 'near-ratio' | 'different-ratio';
+  posterId?: string;
   originalName?: string;
   kind: string;
   category: 'context' | 'assets' | 'references';
@@ -132,6 +133,15 @@ export async function projectFiles(workspace: string, id: string): Promise<Proje
   for (const citation of citations) {
     const key = citation.url ?? citation.path ?? citation.metadata!;
     if (!seen.has(key)) { seen.add(key); files.push(citation); }
+  }
+  // Video edit receipts retain the selected cover when the output is reused in a solution.
+  const receiptFolder = join(root, 'inputs/media-edits');
+  for (const name of await readdir(receiptFolder).catch(() => [] as string[])) {
+    if (!/^[a-f0-9-]{36}\.json$/i.test(name)) continue;
+    try { const receipt = JSON.parse(await readFile(await inside(root, `inputs/media-edits/${name}`), 'utf8'));
+      const file = files.find(file => file.id === receipt.outputId);
+      if (file && typeof receipt.posterId === 'string' && /^inputs\/user-assets\/[a-zA-Z0-9._-]+\.jpg$/.test(receipt.posterId)) file.posterId = receipt.posterId;
+    } catch { /* Incomplete receipts do not hide otherwise available assets. */ }
   }
   const names = await readMediaNames(root);
   for (const file of files) {

@@ -1,5 +1,5 @@
 /** Display/export data only; execution and measurement belong to the server. */
-export interface CompletionDeliverable { kind: 'image' | 'page' | 'document'; path: string; label: string }
+export interface CompletionDeliverable { kind: 'image' | 'video' | 'page' | 'document'; path: string; label: string }
 export interface CompletionStage {
   stage: 'orchestrator' | 'researcher' | 'designer' | 'builder';
   durationMs: number;
