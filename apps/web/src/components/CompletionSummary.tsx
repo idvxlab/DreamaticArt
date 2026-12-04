@@ -2,7 +2,7 @@ import type { CompletionSummary as Summary } from '@dreamatic/project-data';
 import { useI18n } from '../i18n';
 import { assetUrl } from '../asset-url';
 
-export function CompletionSummary({ summary, showHeading = true }: { summary: Summary; showHeading?: boolean }) {
+export function CompletionSummary({ summary, showHeading = true }: { summary: Summary | import('@dreamatic/project-data').NativeRunSummary; showHeading?: boolean }) {
   const { t, language } = useI18n();
   const count = (value: number) => value.toLocaleString(language === 'zh' ? 'zh-CN' : 'en-US');
   const duration = (ms: number) => {
@@ -10,6 +10,16 @@ export function CompletionSummary({ summary, showHeading = true }: { summary: Su
     const h = Math.floor(seconds / 3600), m = Math.floor((seconds % 3600) / 60), s = seconds % 60;
     return [h ? `${h}${t('hr')}` : '', m ? `${m}${t('min')}` : '', `${s}${t('sec')}`].filter(Boolean).join(' ');
   };
+  if ('engine' in summary) return <section className="completion-summary" aria-label={t('Run summary')}>
+    {showHeading && <strong>{summary.outcome === 'delivered' ? t('Design task completed') : t('Run summary')}</strong>}
+    <p>{t('Status')}: {t(summary.outcome)}</p>
+    <p>Researcher: {count(summary.modelCalls.researcher)} · Designer: {count(summary.modelCalls.designer)}</p>
+    <p>Token: {summary.reportedTokens === null ? t('Unknown') : count(summary.reportedTokens)}{summary.unreportedModelCalls > 0 && summary.reportedTokens !== null ? '+' : ''}</p>
+    <p>{t('Time')}: {t('Unknown')}</p>
+    {summary.unreportedModelCalls > 0 && <small className="completion-note">{t('+ indicates reported tokens only; unreported usage is excluded.')}</small>}
+    {summary.imageCalls > 0 && <small className="completion-note">{t('Image usage is not collected.')}</small>}
+    <ul>{summary.deliverables.map(item => <li key={item.path}><a href={assetUrl(item.path)} target="_blank" rel="noreferrer">{item.label}</a></li>)}</ul>
+  </section>;
   const images = summary.deliverables.filter(item => item.kind === 'image');
   const videos = summary.deliverables.filter(item => item.kind === 'video');
   const pages = summary.deliverables.filter(item => item.kind === 'page');

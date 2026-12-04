@@ -153,6 +153,20 @@ async function streamWorkflow(request: IncomingMessage, response: ServerResponse
   const watcher = watch(runDir, { persistent: false }, (_eventType, filename) => {
     if (!filename || filename.toString() === "bus.jsonl") void flush();
   });
+  let nativeStamp = -1;
+  let nativePolling = false;
+  const nativePoll = setInterval(() => {
+    if (closed || nativePolling) return;
+    nativePolling = true;
+    void (async () => {
+      const stamp = await stat(join(runDir, 'native/view.json')).then(s => s.mtimeMs).catch(() => -1);
+      if (stamp >= 0 && stamp !== nativeStamp) {
+        nativeStamp = stamp;
+        const workflow = await workflowInventory(workspaceDir, runId);
+        if (!closed) send({ type: 'snapshot', workflow });
+      }
+    })().catch(error => { console.warn('[native] Workflow refresh failed:', error instanceof Error ? error.message : 'unknown error'); }).finally(() => { nativePolling = false; });
+  }, 1000);
   const heartbeat = setInterval(() => {
     if (!closed) writer.send(": heartbeat\n\n");
   }, 15_000);
@@ -160,6 +174,7 @@ async function streamWorkflow(request: IncomingMessage, response: ServerResponse
     if (closed) return;
     closed = true;
     clearInterval(heartbeat);
+    clearInterval(nativePoll);
     watcher.close();
     writer.end();
   };
@@ -338,7 +353,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       if (session.projectId !== projectId || session.running) { json(response, 409, { error: "Session mismatch or already running" }); return; }
       response.writeHead(200, { "Content-Type": "application/x-ndjson", "Cache-Control": "no-cache" });
       const writer = streamWriter(response);
-      try { await registry.execute(sessionId, projectId, input.text, event => writer.send(JSON.stringify(event) + "\n"), images); }
+      try { await registry.execute(sessionId, projectId, input.text, event => writer.send(JSON.stringify(event) + "\n"), images, typeof input.requestId === "string" ? input.requestId : undefined); }
       catch (error) { writer.send(JSON.stringify({ type: "error", message: String(error) }) + "\n"); }
       finally { writer.end(); }
       return;
@@ -409,7 +424,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         json(response, 409, { error: 'Wait for the solution task to finish before deleting this project.' });
         return;
       }
-      json(response, 200, await deleteRun(workspaceDir, runId));
+      json(response, 200, await registry.removeProject(runId, () => deleteRun(workspaceDir, runId)));
       return;
     }
     const runDetailMatch = url.pathname.match(/^\/api\/runs\/([^/]+)$/);

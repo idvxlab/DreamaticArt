@@ -78,7 +78,7 @@ function WorkflowNode({ event, nested = false }: { event: WorkflowEvent; nested?
     return <div className={`workflow-message-row ${user ? "user" : "assistant"}`}>
       <div className="workflow-message-bubble">
         <small>{user ? t("You") : t(event.actor)}{at ? ` · ${at}` : ""}</small>
-        {event.completion ? <CompletionSummary summary={event.completion} /> : event.detail && <p>{event.label === 'Image generation paused' ? event.detail.split('\n').map(line => {
+        {event.nativeCompletion ? <CompletionSummary summary={event.nativeCompletion} /> : event.completion ? <CompletionSummary summary={event.completion} /> : event.detail && <p>{event.label === 'Image generation paused' ? event.detail.split('\n').map(line => {
           const counts = /^Image generation paused: (\d+)\/(\d+) images saved\.$/.exec(line);
           if (counts) return t('Image generation paused: {saved}/{total} images saved.').replace('{saved}', counts[1]!).replace('{total}', counts[2]!);
           if (line.startsWith('  Request ID: ')) return `  ${t('Request ID')}: ${line.slice(14)}`;
@@ -121,7 +121,10 @@ function WorkflowNode({ event, nested = false }: { event: WorkflowEvent; nested?
   const heading = <span className="workflow-label"><strong>{t(event.label)}</strong><small>{t(event.actor)}{event.stage ? ` · ${event.stage}` : ""}{at ? ` · ${at}` : ""}</small></span>;
   return <div className={`workflow-node kind-${event.kind} ${event.status} ${nested ? "nested" : ""}`}>
     <span className="workflow-dot">{event.kind === "tool" ? <Wrench size={11} /> : event.status === "running" ? <LoaderCircle className="spin" size={13} /> : event.status === "error" || event.status === "interrupted" ? <X size={12} /> : <Check size={12} />}</span>
+    <div className="workflow-event-content">
+    {event.stage === "planning" && event.detail && <p className="workflow-progress-preview">{event.detail.split("\n")[0]?.slice(0, 180)}</p>}
     {expandable ? <details className="workflow-event-card"><summary>{heading}<ChevronDown size={12} /></summary><WorkflowDetails event={event} /></details> : <div className="workflow-event-label">{heading}</div>}
+    </div>
   </div>;
 }
 
@@ -131,7 +134,7 @@ function ClarificationCard({ request, disabled, onSubmit, onDismiss }: { request
   const [custom, setCustom] = useState<Record<string, string>>({});
   useEffect(() => { setSelected({}); setCustom({}); }, [request.id]);
   const answerFor = (id: string) => [...(selected[id] ?? []), ...(custom[id]?.trim() ? [custom[id].trim()] : [])].join("、");
-  const ready = request.questions.every((question) => !question.required || Boolean(answerFor(question.id)));
+  const ready = request.questions.some((question) => Boolean(answerFor(question.id)));
   const toggle = (questionId: string, label: string, multiple: boolean) => setSelected((current) => {
     const values = current[questionId] ?? [];
     if (!multiple) return { ...current, [questionId]: [label] };
@@ -142,7 +145,7 @@ function ClarificationCard({ request, disabled, onSubmit, onDismiss }: { request
     <div className="clarification-questions">{request.questions.map((question, index) => <fieldset key={question.id}>
       <legend><em>{index + 1}</em><span><b>{question.header}</b>{question.question}</span>{question.multiple && <small>{t("Multiple")}</small>}{!question.required && <small>{t("Optional")}</small>}</legend>
       {question.options?.length ? <div className="clarification-options">{question.options.map((option) => <button type="button" className={(selected[question.id] ?? []).includes(option.label) ? "selected" : ""} onClick={() => toggle(question.id, option.label, question.multiple)} key={option.label}><strong>{option.label}</strong><small>{option.description}</small></button>)}</div> : null}
-      {question.custom && <input value={custom[question.id] ?? ""} onChange={(event) => setCustom((current) => ({ ...current, [question.id]: event.target.value }))} placeholder={question.placeholder ?? (question.options?.length ? t("Or enter another answer…") : t("Type your answer…"))} />}
+      {question.custom && <textarea rows={3} value={custom[question.id] ?? ""} onChange={(event) => setCustom((current) => ({ ...current, [question.id]: event.target.value }))} placeholder={question.placeholder ?? (question.options?.length ? t("Or enter another answer…") : t("Type your answer…"))} />}
     </fieldset>)}</div>
     <button className="clarification-submit" type="button" disabled={disabled || !ready} onClick={() => onSubmit(Object.fromEntries(request.questions.map((question) => [question.id, answerFor(question.id)])))}>{disabled ? t("Waiting for agent…") : t("Submit answers")}<ArrowUp size={13} /></button>
   </section>;

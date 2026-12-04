@@ -437,6 +437,7 @@ export function App() {
   }
 
   function receive(item: PromptEvent) {
+    if (item.type === "workflow_snapshot" && item.workflow) { setWorkflow(item.workflow); setPendingAgentStatus(undefined); return; }
     if (item.type === "error") {
       setPendingAgentStatus(undefined);
       setTimeline((current) => [...current, { id: crypto.randomUUID(), kind: "error", label: t("Run failed"), detail: item.message }]);
@@ -569,14 +570,14 @@ export function App() {
   function answerClarification(answers: Record<string, string>) {
     if (!visibleClarification) return;
     const response = visibleClarification.questions
-      .map((question) => `${question.header}｜${question.question}\n${answers[question.id]?.trim() || "采用合理默认值"}`)
+      .map((question) => `${question.header}｜${question.question}\n${answers[question.id]?.trim() || "尚未回答，请继续澄清，不视为授权默认值"}`)
       .join("\n\n");
     setAnsweredClarificationId(visibleClarification.id);
     setLiveClarification(undefined);
     const answerMessage = `我的回答：\n\n${response}\n\n请据此继续。`;
     void send(answerMessage, [], {
       userText: answerMessage,
-      waitingLabel: "正在整理你的答案，并规划接下来的设计工作流…",
+      waitingLabel: "正在理解你的回答，检查是否需要继续深入澄清…",
     });
   }
 
@@ -615,7 +616,7 @@ export function App() {
 
       </section>
       <aside className={`workbench-tools${view === 'canvas' ? ' solution-library-open' : ''}`} id="workbench-tools" hidden={!toolVisible} aria-label={t("Workbench tools")}>
-      <div className="conversation-container" hidden={!conversationView}><AgentPanel canResume={["interrupted", "waiting_for_images"].includes(activeRun?.status ?? "")} connected={Boolean(health?.ok && !connectionError)} disabled={!activeRun || !activeId || loading || creating} timeline={activeRun?.activity ?? timeline} workflow={activeRun ? workflow : []} streamingText={streamingText} running={agentRunning} stopping={stopping} pendingAgentStatus={pendingAgentStatus} clarification={visibleClarification} onSend={send} onStop={() => void stopAgent()} onAnswerClarification={answerClarification} onDismissClarification={() => { if (visibleClarification) setAnsweredClarificationId(visibleClarification.id); setLiveClarification(undefined); }} /></div>
+      <div className="conversation-container" hidden={!conversationView}>{pendingClarification && !visibleClarification && <button className="clarification-submit" onClick={() => setAnsweredClarificationId(undefined)}>{t("Reopen brief questions")}</button>}<AgentPanel canResume={["interrupted", "waiting_for_images"].includes(activeRun?.status ?? "")} connected={Boolean(health?.ok && !connectionError)} disabled={!activeRun || !activeId || loading || creating} timeline={activeRun?.activity ?? timeline} workflow={activeRun ? workflow : []} streamingText={streamingText} running={agentRunning} stopping={stopping} pendingAgentStatus={pendingAgentStatus} clarification={visibleClarification} onSend={send} onStop={() => void stopAgent()} onAnswerClarification={answerClarification} onDismissClarification={() => { if (visibleClarification) setAnsweredClarificationId(visibleClarification.id); setLiveClarification(undefined); }} /></div>
       {view === 'canvas' && <div className="solution-library-switch" role="group" aria-label={t('Editor library')}>
         <button aria-pressed={editorLibrary === 'versions'} onClick={() => setEditorLibrary('versions')}><Layers3 size={16} aria-hidden="true" />{t('Versions')}</button>
         <button aria-pressed={editorLibrary === 'assets'} onClick={() => setEditorLibrary('assets')}><Images size={16} aria-hidden="true" />{t('Assets')}</button>

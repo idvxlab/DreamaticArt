@@ -122,6 +122,8 @@ export interface WorkflowEvent {
   children?: WorkflowEvent[];
   updatedAt?: string;
   completion?: import("@dreamatic/project-data").CompletionSummary;
+  planningGraph?: import("@dreamatic/project-data").PlanningGraph;
+  nativeCompletion?: import("@dreamatic/project-data").NativeRunSummary;
   videoProgress?: import("@dreamatic/project-data/workflow-progress").VideoProgress;
   imageProgress?: import("@dreamatic/project-data/workflow-progress").ImageProgress;
   actionCount?: number;

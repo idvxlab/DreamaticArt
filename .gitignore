@@ -14,3 +14,9 @@ docs/research/
 /research/
 output/
 data/
+
+# Native Harness runtime records
+workspace/native-sessions.json
+workspace/native-projects.json
+workspace/native-harness.lock
+workspace/native-harness.lock.recovery

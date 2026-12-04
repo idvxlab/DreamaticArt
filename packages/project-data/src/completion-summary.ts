@@ -22,3 +22,18 @@ export interface CompletionSummary {
   deliverables: CompletionDeliverable[];
   stages: CompletionStage[];
 }
+
+/** Native projection; missing measurements are explicit rather than invented zeroes. */
+export interface NativeRunSummary {
+  schemaVersion: 2;
+  engine: 'dreamatic-native';
+  taskId: string;
+  outcome: string;
+  modelCalls: { researcher: number; designer: number };
+  reportedTokens: number | null;
+  unreportedModelCalls: number;
+  imageCalls: number;
+  imageUsage: 'not_collected';
+  durationMs: null;
+  deliverables: CompletionDeliverable[];
+}

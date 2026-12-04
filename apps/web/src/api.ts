@@ -171,11 +171,12 @@ export async function saveRuntimeConfig(config: RuntimeConfig & { textApiKey?: s
 }
 
 export interface PromptEvent {
-  type: "agent_event" | "workflow_event" | "snapshot" | "error";
+  type: "agent_event" | "workflow_event" | "workflow_snapshot" | "snapshot" | "error";
   agent?: string;
   invocationId?: string;
   event?: Record<string, unknown>;
   session?: SessionView;
+  workflow?: WorkflowEvent[];
   message?: string;
 }
 
@@ -189,7 +190,7 @@ export async function streamPrompt(
   const response = await fetch(`/api/sessions/${sessionId}/messages`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, images, projectId, compactEvents: true }),
+    body: JSON.stringify({ text, images, projectId, requestId: crypto.randomUUID(), compactEvents: true }),
   });
   if (!response.ok || !response.body) throw new Error(`Request failed: ${response.status}`);
   const reader = response.body.getReader();

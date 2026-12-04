@@ -236,8 +236,8 @@ button:disabled { cursor: not-allowed !important; opacity: .45; }
 .clarification-options button strong { color: #4d4f48; font-size: 8px; }
 .clarification-options button small { color: #92948c; font-size: 7px; line-height: 1.35; }
 .clarification-options button.selected { border-color: #9cbd4d; background: #eff5df; color: #4f6325; }
-.clarification-questions input { width: 100%; border: 1px solid var(--line); border-radius: 7px; outline: 0; padding: 8px 9px; background: #fff; color: #34352f; font-size: 9px; }
-.clarification-questions input:focus { border-color: #9cbd4d; box-shadow: 0 0 0 2px rgba(156,189,77,.12); }
+.clarification-questions input, .clarification-questions textarea { width: 100%; border: 1px solid var(--line); border-radius: 7px; outline: 0; padding: 8px 9px; background: #fff; color: #34352f; font-size: 9px; }
+.clarification-questions input:focus, .clarification-questions textarea:focus { border-color: #9cbd4d; box-shadow: 0 0 0 2px rgba(156,189,77,.12); }
 .clarification-submit { width: 100%; display: flex; align-items: center; justify-content: center; gap: 7px; margin-top: 13px; padding: 8px; border: 0; border-radius: 8px; background: #292a25; color: #f7f6f1; font-size: 9px; cursor: pointer; }
 .composer { border: 1px solid rgba(35,36,31,.14); border-radius: 11px; background: #fffefb; box-shadow: 0 7px 22px rgba(39,40,34,.08); }
 .composer textarea { display: block; width: 100%; resize: none; border: 0; outline: 0; padding: 13px 13px 4px; background: transparent; color: #33342e; font-size: 11px; line-height: 1.5; }
@@ -1471,3 +1471,34 @@ body:has(#config-panel-updates) .desktop-update-notice:not([data-draining="true"
 .video-progress-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 12px; }
 .video-progress-list .image-progress-label { gap: 12px; flex-wrap: wrap; }
 .video-progress-list small { color: var(--text-muted); }
+
+.clarification-questions textarea { resize: vertical; min-height: 64px; font-family: inherit; }
+
+/* Keep exactly two grid children: timeline icon and all event content. */
+.workflow-event-content { min-width: 0; width: 100%; }
+.workflow-event-content > .workflow-progress-preview { margin: 0 0 6px; white-space: normal; overflow-wrap: anywhere; font-size: 10px; line-height: 1.6; }
+.workflow-event-content .workflow-label, .workflow-event-content .workflow-details { min-width: 0; overflow-wrap: anywhere; }
+
+.planning-dag { min-width: 0; }
+.planning-dag-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; font-size: 11px; color: #656c5f; }
+.planning-dag-toolbar > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.planning-dag-toolbar button { border: 1px solid var(--line); border-radius: 6px; background: var(--panel); padding: 6px 10px; color: inherit; cursor: pointer; }
+.planning-dag-toolbar button:disabled { opacity: .4; cursor: default; }
+.planning-dag-legend { display: flex; flex-wrap: wrap; gap: 18px; font-size: 11px; color: #777e70; }
+.planning-dag-scroll { width: 100%; max-height: 540px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: #f7f8f3; }
+.planning-dag-stage { position: relative; transform-origin: top left; }
+.planning-dag-edges { position: absolute; inset: 0; pointer-events: none; }
+.planning-dag-node { position: absolute; width: 224px; height: 96px; text-align: left; display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid #ced4c5; border-left: 4px solid #a1ac95; border-radius: 9px; background: #fff; color: #343b30; cursor: pointer; box-shadow: 0 2px 6px #303b2910; }
+.planning-dag-node small, .planning-dag-node span { font-size: 10px; color: #717a68; }
+.planning-dag-node strong { font-size: 12px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; width: 100%; }
+.planning-dag-node.state-running { border-left-color: #b69036; background: #fffbeb; }
+.planning-dag-node.state-succeeded { border-left-color: #688b45; }
+.planning-dag-node.state-failed, .planning-dag-node.state-blocked { border-left-color: #ad5d4e; }
+.planning-dag-node.selected, .planning-dag-node:focus-visible { outline: 2px solid #809d54; outline-offset: 2px; }
+.planning-dag-detail { margin-top: 12px; padding: 14px; background: #f4f5ef; border-radius: 9px; overflow-wrap: anywhere; font-size: 12px; }
+.planning-dag-detail p { white-space: pre-wrap; }
+
+.planning-dag-legend .dag-running-label { color: #8e6c21; }
+.planning-dag-legend .dag-saved-label { color: #557a35; }
+.planning-dag-legend .dag-failed-label { color: #a34c3a; }
+.planning-dag-node span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -41,6 +41,7 @@ function contextFile(path: string) {
   return /^(intent|research|design|showcase)\.md$/u.test(path) || /^(context|plan|review)\//u.test(path) || /^research\/[^/]+\.(md|json)$/u.test(path) || path === 'design-context.json';
 }
 function visible(path: string) {
+  if (/^context\/native\/.*\.json$/u.test(path)) return false;
   const kind = extname(path).slice(1).toLowerCase();
   if (!extensions.has(kind) || path.split('/').some(part => part.startsWith('.'))) return false;
   if (contextFile(path)) return true;

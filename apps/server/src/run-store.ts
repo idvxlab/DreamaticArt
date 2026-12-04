@@ -663,7 +663,7 @@ export async function runInventory(workspaceDir: string, options: { summary?: bo
     const documents = files
       .filter((path) => {
         const runPath = relative(runDir, path).replaceAll("\\", "/");
-        return !runPath.startsWith("final/") && !runPath.startsWith(".performance/") && !/\.(page-cache|acquisition-budget)\.json$/u.test(path) && /\.(md|json)$/i.test(path) && !/[\\/](brief|run-state|project-display)\.json$/i.test(path);
+        return !runPath.startsWith("native/") && !runPath.startsWith("final/") && !runPath.startsWith(".performance/") && !/\.(page-cache|acquisition-budget)\.json$/u.test(path) && /\.(md|json)$/i.test(path) && !/[\\/](brief|run-state|project-display)\.json$/i.test(path);
       })
       .map((path) => relative(runDir, path).replaceAll("\\", "/"));
     const session = options.summary && typeof brief.sessionId === "string" ? { sessionId: brief.sessionId, activity: [] } : await sessionActivity(workspaceDir, entry.name);

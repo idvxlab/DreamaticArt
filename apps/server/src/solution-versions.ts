@@ -316,3 +316,40 @@ export async function publishSolutionBatch(input: {
     await rm(temporary, { recursive: true, force: true });
   }
 }
+
+/** Native delivery is explicit structured data. Never reverse-parse Markdown as execution state. */
+export interface DeliveryBundle {
+  taskId: string; planHash: string; executionSpecHash: string; title: string;
+  requirementVersion: string; research: string; design: string;
+  presentation?: import('./native/delivery.js').DeliveryPresentation;
+  artifacts: Array<{ id: string; kind: 'document' | 'image' | 'video' | 'showcase'; path: string; digest: string }>;
+}
+export async function commitNativeDelivery(workspace: string, runId: string, bundle: DeliveryBundle): Promise<string> {
+  const root = await solutionProjectDirectory(workspace, runId);
+  if (!/^[\w-]+$/.test(bundle.taskId) || !/^[a-f0-9]{64}$/.test(bundle.planHash) || !/^[a-f0-9]{64}$/.test(bundle.executionSpecHash)) throw new Error('Invalid delivery identity');
+  const pages = bundle.artifacts.filter(a => a.kind === 'showcase');
+  if (pages.length !== 1) throw new Error(`Delivery requires exactly one showcase; found ${pages.length}`);
+  if (new Set(bundle.artifacts.map(a => a.id)).size !== bundle.artifacts.length) throw new Error('Duplicate delivery artifact ID');
+  const files = new Map<string, Buffer>([['research.md', Buffer.from(bundle.research)], ['design.md', Buffer.from(bundle.design)]]);
+  for (const artifact of bundle.artifacts) {
+    if (!/^artifacts\/native-[\w.-]+$/.test(artifact.path)) throw new Error('Invalid native artifact path');
+    const bytes = await read(root, artifact.path);
+    if (hash(bytes) !== artifact.digest) throw new Error('Delivery artifact changed');
+    files.set(artifact.path, bytes);
+    if (artifact.kind === 'showcase') files.set(page, bytes);
+  }
+  const manifest = Buffer.from(JSON.stringify({ engine: 'dreamatic-native', taskId: bundle.taskId, planHash: bundle.planHash, executionSpecHash: bundle.executionSpecHash, requirementVersion: bundle.requirementVersion, artifacts: bundle.artifacts, ...(bundle.presentation ? { presentation: bundle.presentation } : {}) }, null, 2));
+  files.set('manifest.json', manifest);
+  const hashes = Object.fromEntries([...files].map(([path, bytes]) => [path, hash(bytes)]));
+  const id = hash(JSON.stringify(hashes)), cover = bundle.artifacts.find(a => a.kind === 'image');
+  const version: SolutionVersion = { id, runId, title: bundle.title, createdAt: new Date().toISOString(), parentIds: [], taskId: bundle.taskId, designPath: design, showcasePath: page, exhibitionStatus: 'missing', coverPath: cover?.path ?? page, heroId: cover?.id ?? pages[0]!.id, images: bundle.artifacts.filter(a => a.kind === 'image').map(a => ({ id: a.id, path: a.path })), videos: bundle.artifacts.filter(a => a.kind === 'video').map(a => ({ id: a.id, path: a.path, title: a.id })), files: hashes };
+  await publishVersion(root, version, files);
+  // Immutable version is durable before updating convenience projections. Retry reuses the same version ID.
+  for (const [path, bytes] of files) {
+    if (path.startsWith('artifacts/')) continue;
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    const temporary = join(root, path + '.' + randomUUID() + '.tmp');
+    try { await writeFile(temporary, bytes); await rename(temporary, join(root, path)); } finally { await rm(temporary, { force: true }); }
+  }
+  return id;
+}

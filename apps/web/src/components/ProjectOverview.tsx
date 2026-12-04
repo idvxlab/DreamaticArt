@@ -1,3 +1,4 @@
+import { PlanningDag } from './PlanningDag';
 import type { ReactNode } from 'react';
 import { ChevronDown, FileText, FileCode2, Image, Link, ArrowUpRight, ClipboardList } from 'lucide-react';
 import { useI18n } from '../i18n';
@@ -16,17 +17,20 @@ function OverviewSection({ title, icon, children }: { title: string; icon: React
 export function ProjectOverview({ run, workflow, assets, files, running, pending, onNavigate }: { run?: RunView; workflow: WorkflowEvent[]; assets: Asset[]; files: ProjectFile[]; running: boolean; pending?: string; onNavigate: (view: WorkbenchView, file?: ProjectFile) => void }) {
   const { t } = useI18n();
   const flat = (events: WorkflowEvent[]): WorkflowEvent[] => events.flatMap(event => [event, ...flat(event.children ?? [])]);
-  const summary = flat(workflow).filter(event => event.completion).at(-1)?.completion;
+  const entries = flat(workflow);
+  const summary = entries.filter(event => event.nativeCompletion || event.completion).at(-1);
+  const graph = entries.filter(event => event.planningGraph?.projectId === run?.id).at(-1)?.planningGraph;
   const context = files.filter(file => file.category === 'context');
   const references = files.filter(file => file.category === 'references');
   const works = assets.filter(asset => (asset.role === 'generated' || asset.role === 'edited' || (asset.role === 'other' && asset.path.includes('/artifacts/'))) && /^(png|jpe?g|webp|gif|svg|mp4|webm|mov)$/u.test(asset.kind));
   const hasShowcase = Boolean(run?.showcasePath || (run?.presentation?.mode === 'html' && run.stages.build === 'completed'));
-  const empty = !running && !context.length && !works.length && !hasShowcase && (!run || run.status === 'draft');
+  const empty = !running && !context.length && !works.length && !hasShowcase && !graph && (!run || run.status === 'draft');
   const status: Record<string, string> = { draft: 'Draft', active: 'Working…', completed: 'Complete', complete: 'Complete', interrupted: 'Interrupted', waiting_for_user: 'Waiting for your answers', waiting_for_images: 'Waiting for image retry' };
   return <section className="project-overview">
     {empty ? <div className="overview-welcome"><svg viewBox="0 0 200 140" width="200" height="140" fill="none" aria-hidden="true"><ellipse cx="100" cy="73" rx="86" ry="48" stroke="currentColor" opacity=".16" transform="rotate(-18 100 73)" /><rect x="55" y="28" width="90" height="86" rx="10" fill="var(--panel)" stroke="currentColor" opacity=".65" /><path d="M72 86l19-24 16 17 12-12 11 19H72z" fill="var(--lime)" /><circle cx="119" cy="48" r="7" fill="var(--accent)" /><path d="M35 33v14m-7-7h14m118 53v14m-7-7h14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg><p className="eyebrow">{t('Start with an outcome')}</p><h1>{t('Turn a brief into a')}<br />{t('coherent design system.')}</h1><p>{t('Describe your idea in the conversation. Project context, references and works will appear as they are created.')}</p></div> : <>
       <header className="overview-heading"><p className="eyebrow">{t('Project overview')}</p><h1>{run?.title ?? t('Design workspace')}</h1><span className="overview-status" role="status">{t(running ? 'Working…' : status[run?.status ?? ''] ?? run?.status ?? 'Draft')}</span></header>
       <RunStatus workflow={workflow} running={running} pending={pending} showImages={false} />
+      {graph && <OverviewSection title={t('Design planning DAG')} icon={<ClipboardList size={16} />}><PlanningDag key={`${run?.id}:${graph.taskId}`} graph={graph} onOpenPlan={() => onNavigate('context', context.find(file => file.path?.endsWith(`/${graph.taskId}/plan.md`)))} /></OverviewSection>}
       {run?.status === 'interrupted' && <p className="overview-notice">{t('The project was interrupted. Continue from the conversation when ready.')}</p>}
       {(run?.notes.length || context.length > 0) ? <OverviewSection title={t('Design Context')} icon={<FileText size={16} />}>
         <div className="overview-context-grid">{run?.notes.map(note => <button className="overview-note" key={note.id} onClick={() => onNavigate('context', context.find(file => file.path === note.path))} onKeyDown={event => {
@@ -61,7 +65,7 @@ export function ProjectOverview({ run, workflow, assets, files, running, pending
         </button>}</div>
       </OverviewSection>}
       {(summary || (!running && ['completed', 'complete'].includes(run?.status ?? ''))) && <OverviewSection title={t('Run summary')} icon={<ClipboardList size={16} />}>
-        {summary ? <CompletionSummary summary={summary} showHeading={false} /> : <p className="overview-notice">{t('This project is complete. No completion summary was recorded.')}</p>}
+        {summary ? <CompletionSummary summary={(summary.nativeCompletion ?? summary.completion)!} showHeading={false} /> : <p className="overview-notice">{t('This project is complete. No completion summary was recorded.')}</p>}
       </OverviewSection>}
       {hasShowcase && <button className="overview-link" onClick={() => onNavigate('preview')}>{t('View project')}<ArrowUpRight size={14} /></button>}
     </>}

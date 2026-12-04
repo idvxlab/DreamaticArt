@@ -36,6 +36,8 @@ export interface WorkflowEventView {
   agent?: string;
   updatedAt?: string;
   completion?: import("@dreamatic/project-data").CompletionSummary;
+  planningGraph?: import("@dreamatic/project-data").PlanningGraph;
+  nativeCompletion?: import("@dreamatic/project-data").NativeRunSummary;
   videoProgress?: import("@dreamatic/project-data/workflow-progress").VideoProgress;
   imageProgress?: import("@dreamatic/project-data/workflow-progress").ImageProgress;
 }
@@ -608,6 +610,26 @@ async function runBriefEvent(runDir: string, runId: string): Promise<WorkflowEve
 export async function workflowInventory(workspaceDir: string, runId: string): Promise<WorkflowEventView[]> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(runId)) throw new Error("Invalid run id");
   const runDir = join(workspaceDir, "runs", runId);
+  const native = await readFile(join(runDir, 'native/view.json'), 'utf8').then(JSON.parse).catch(e => { if (e.code === 'ENOENT') return undefined; throw e; });
+  if (native) {
+    const events: WorkflowEventView[] = native.messages.map((m: { role: string; content: string }, index: number) => ({ id: `native-${runId}-${index}`, kind: 'message', status: 'completed', actor: m.role === 'user' ? 'User' : 'Researcher', label: m.role === 'user' ? 'You' : 'Researcher', detail: m.content }));
+    events.push({ id: `native-${runId}-research`, kind: 'milestone', status: native.phase === 'researching' ? 'running' : native.phase === 'needs_input' ? 'waiting' : native.report ? 'completed' : 'interrupted', actor: 'Researcher', label: 'Research', detail: native.researchError || (native.report ? '需求调研已完成。' : `澄清第 ${native.clarificationRound ?? 0} 轮；累计调用 ${native.calls}；本次用户回合 ${native.turnCalls ?? 0}/${native.maxCalls}。意图仍不清晰时继续提问。`), artifactRefs: [`runs/${runId}/context/native/tasks/${JSON.parse(await readFile(join(runDir, 'brief.json'), 'utf8')).sessionId}/research.md`] });
+    for (const search of native.searchLog ?? []) events.push({ id: `native-search-${search.id}`, kind: 'tool', status: search.status === 'running' ? 'running' : search.status === 'failed' ? 'error' : 'completed', actor: 'Researcher', label: 'Searched the web', tool: 'search_sources', input: search.query, output: search.error ?? `${search.sourceCount} sources added${search.durationMs !== undefined ? `; search request ${search.durationMs} ms` : ''}` });
+    if (native.design) {
+      if (native.design.waitingSince && native.phase === 'planning') events.push({ id: `native-${runId}-model-wait`, kind: 'agent', agent: 'designer', status: 'running', actor: 'Designer', label: 'Designer', at: native.design.waitingSince, output: `正在等待第 ${native.design.calls} 次模型响应；响应返回后会更新规划或评估结果。` });
+      for (const progress of native.design.events ?? []) {
+        if (progress.state === 'running') continue;
+        events.push({ id: progress.id, kind: progress.state === 'error' ? 'error' : 'milestone', status: progress.state === 'error' ? 'error' : 'completed', actor: 'Designer', stage: 'planning', label: progress.label, detail: progress.detail, at: progress.at });
+      }
+      const sessionId = JSON.parse(await readFile(join(runDir, 'brief.json'), 'utf8')).sessionId;
+      events.push({ id: `native-${runId}-design`, kind: 'milestone', status: native.phase === 'planning' ? 'running' : ['plan_ready', 'building', 'delivered'].includes(native.phase) ? 'completed' : 'interrupted', actor: 'Designer', label: 'Design planning', planningGraph: native.design.graph, detail: native.error || native.design.feedback || `Revision ${native.design.revision}; calls ${native.design.calls}/${native.design.maxCalls}; reviews ${Object.entries(native.design.scores ?? {}).map(([dimension, scores]) => `${dimension}: ${(scores as number[]).join('/')}`).join('; ')}`, artifactRefs: ['contract.md', 'plan.md', 'review.md'].map(name => `runs/${runId}/context/native/tasks/${sessionId}/${name}`) });
+    }
+    if (native.build) events.push({ id: `native-${runId}-build`, kind: 'milestone', status: native.phase === 'building' ? 'running' : native.phase === 'delivered' ? 'completed' : 'interrupted', actor: 'Builder', label: 'Design build', detail: `${Object.values(native.build).filter((r: any) => r.status === 'succeeded').length}/${Object.keys(native.build).length}`, artifactRefs: Object.values(native.build).flatMap((r: any) => Object.values(r.outputs ?? {}).map((a: any) => `runs/${runId}/${a.path}`)) });
+    if (native.presentation) events.push({ id: `native-${runId}-presentation`, kind: 'milestone', status: 'completed', actor: 'Builder', label: '交付展示页装配', detail: '应用本地装配已完成；复用原有产物，未调用模型或生成媒体。此步骤不属于 Designer 冻结 DAG。', artifactRefs: [`runs/${runId}/${native.presentation.artifact.path}`, `runs/${runId}/context/native/tasks/${native.summary.taskId}/delivery-presentation.md`] });
+    if (native.phase === 'delivered') events.push({ id: `native-${runId}-delivery`, kind: 'message', status: 'completed', actor: 'Builder', label: 'Design delivered', detail: '设计方案已构建并保存版本，可打开 Showcase 或下载项目。', artifactRefs: [`runs/${runId}/final/00-index.html`] });
+    if (native.summary && !['researching', 'planning', 'building'].includes(native.phase)) events.push({ id: `native-${runId}-summary`, kind: 'message', status: native.phase === 'delivered' ? 'completed' : 'info', actor: 'Dreamatic', label: 'Run summary', nativeCompletion: native.summary });
+    return events;
+  }
   const busRecords = [...await readBusRecords(runDir)];
   // Read-only presentation for existing classified Runs created before this event existed.
   if (!busRecords.some((event) => event.type === "design_categories_identified")) {

@@ -4,6 +4,8 @@
 
 Dreamatic · Art is an open-source, local-first AI design workbench for web and desktop. It turns a brief into research, design proposals, generated visuals, and static showcase pages. Project files and generated work live in a local workspace.
 
+> Development status: the current conversation entry uses the native Researcher → Designer → Builder pipeline for documents, configured image generation and static showcases. Plans, reviews and native summaries appear in the existing workbench. Text-to-video now uses the existing durable video job service with native parameter checks and Showcase playback. Reference-video modes, full recovery/measurement and remaining Pi-backed editing migration are unfinished; this is not yet a Pi-free release. See [implementation status](docs/HARNESS-IMPLEMENTATION-STATUS.md).
+
 [Official website](https://www.dreamatic.art/) · [MIT license](LICENSE)
 
 ![Dreamatic Art Preview showing the selected Still Light showcase with export and publish controls](docs/assets/final-solution-preview-v2.4.webp)
