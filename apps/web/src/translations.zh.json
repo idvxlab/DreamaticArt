@@ -936,5 +936,10 @@
   "Generating": "生成中",
   "Failed / blocked": "失败／受阻",
   "pending": "待执行",
-  "retry_wait": "等待重试"
+  "retry_wait": "等待重试",
+  "Media usage": "媒体用量",
+  "Execution attempts": "执行尝试",
+  "Reconciliation attempts": "恢复查询",
+  "Model tokens": "模型 Token",
+  "Media usage is incomplete.": "媒体用量存在缺报；未报告部分不计为零。"
 }

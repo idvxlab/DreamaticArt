@@ -33,7 +33,9 @@ export interface NativeRunSummary {
   reportedTokens: number | null;
   unreportedModelCalls: number;
   imageCalls: number;
-  imageUsage: 'not_collected';
-  durationMs: null;
+  imageUsage: 'not_collected' | 'collected';
+  mediaUsage?: { executions: number; reconciliations: number; reportedTokens: number | null; unreportedAttempts: number; legacyAttempts: number };
+  durationMs: number | null;
+  timingIncomplete?: boolean;
   deliverables: CompletionDeliverable[];
 }

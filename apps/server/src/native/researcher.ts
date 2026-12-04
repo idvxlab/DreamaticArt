@@ -1,7 +1,6 @@
 import { researchDeliverables } from './research-deliverables.js';
 import { similarQuery, normalizedQuery } from './search-policy.js';
 import { actionDocument, sections, field, bullets, section } from './markdown.js';
-import { modelCapabilities } from '@dreamatic/project-data';
 import { randomUUID } from 'node:crypto';
 import { parseHTML } from 'linkedom';
 import { CONFIG_FIELDS, searchApiKey } from '../config-store.js';
@@ -22,17 +21,8 @@ export interface ResearchState {
   reservedCalls: number; error?: string; acceptedRequests?: string[];
 }
 const setting = (key: string) => process.env[key]?.trim() || CONFIG_FIELDS.find(f => f.key === key)?.defaultValue || '';
-export function researcherConfig(role: 'researcher' | 'designer' = 'researcher'): ModelConfig {
-  const model = setting('DREAMATIC_MODEL_' + role.toUpperCase()) || setting('DREAMATIC_MODEL');
-  const baseUrl = setting('DREAMATIC_BASE_URL'), apiKey = setting('DREAMATIC_API_KEY');
-  if (!model || !baseUrl || !apiKey) throw new Error('Configure reasoning provider, model and API key in System Settings');
-  const capabilities = modelCapabilities(model);
-  const contextWindow = capabilities.contextWindow || Number(setting('DREAMATIC_CONTEXT_WINDOW'));
-  const maxOutputTokens = capabilities.maxTokens || Number(setting('DREAMATIC_MAX_TOKENS'));
-  if (!Number.isSafeInteger(contextWindow) || contextWindow < 1 || !Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1) throw new Error('Configure custom model context window and output limit in System Settings: native Harness requires DREAMATIC_CONTEXT_WINDOW and DREAMATIC_MAX_TOKENS, or explicit contextWindow/maxTokens for the selected model in DREAMATIC_MODEL_CAPABILITIES.');
-  if (maxOutputTokens >= contextWindow) throw new Error('DREAMATIC_MAX_TOKENS must be smaller than DREAMATIC_CONTEXT_WINDOW to leave space for model input.');
-  return { protocol: setting('DREAMATIC_PROVIDER_TYPE') === 'openai-responses' ? 'openai-responses' : 'openai-completions', baseUrl, apiKey, model, maxOutputTokens, timeoutMs: Number(setting('DREAMATIC_MODEL_TOTAL_TIMEOUT_MS')) || 180000 };
-}
+export { modelConfig as researcherConfig } from './model-config.js';
+import { modelConfig as researcherConfig } from './model-config.js';
 
 export const emptyResearch = (): ResearchState => ({ messages: [], sources: [], calls: 0, turnCalls: 0, searches: 0, maxCalls: 40, maxSearches: 12, usage: [], reservedCalls: 0 });
 const system = `You are Dreamatic Researcher. Requirements are fixed, assumptions revisable. Return one Markdown action, never JSON. Use these English protocol headings; write prose in the user's language.

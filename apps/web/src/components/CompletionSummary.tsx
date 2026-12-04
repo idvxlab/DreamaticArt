@@ -14,10 +14,13 @@ export function CompletionSummary({ summary, showHeading = true }: { summary: Su
     {showHeading && <strong>{summary.outcome === 'delivered' ? t('Design task completed') : t('Run summary')}</strong>}
     <p>{t('Status')}: {t(summary.outcome)}</p>
     <p>Researcher: {count(summary.modelCalls.researcher)} · Designer: {count(summary.modelCalls.designer)}</p>
-    <p>Token: {summary.reportedTokens === null ? t('Unknown') : count(summary.reportedTokens)}{summary.unreportedModelCalls > 0 && summary.reportedTokens !== null ? '+' : ''}</p>
-    <p>{t('Time')}: {t('Unknown')}</p>
+    <p>{t('Model tokens')}: {summary.reportedTokens === null ? t('Unknown') : count(summary.reportedTokens)}{summary.unreportedModelCalls > 0 && summary.reportedTokens !== null ? '+' : ''}</p>
+    <p>{t('Time')}: {summary.durationMs === null ? t('Unknown') : duration(summary.durationMs)}</p>
+    {summary.timingIncomplete && <small className="completion-note">{t('Some timing records are incomplete; only observed execution time is counted.')}</small>}
     {summary.unreportedModelCalls > 0 && <small className="completion-note">{t('+ indicates reported tokens only; unreported usage is excluded.')}</small>}
-    {summary.imageCalls > 0 && <small className="completion-note">{t('Image usage is not collected.')}</small>}
+    {summary.mediaUsage && <p>{t('Media usage')}: Token {summary.mediaUsage.reportedTokens === null ? t('Unknown') : count(summary.mediaUsage.reportedTokens)}{summary.mediaUsage.reportedTokens !== null && (summary.mediaUsage.unreportedAttempts > 0 || summary.mediaUsage.legacyAttempts > 0) ? '+' : ''} · {t('Execution attempts')}: {count(summary.mediaUsage.executions)} · {t('Reconciliation attempts')}: {count(summary.mediaUsage.reconciliations)}</p>}
+    {summary.mediaUsage && (summary.mediaUsage.unreportedAttempts > 0 || summary.mediaUsage.legacyAttempts > 0) && <small className="completion-note">{t('Media usage is incomplete.')}</small>}
+    {!summary.mediaUsage && summary.imageCalls > 0 && <small className="completion-note">{t('Image usage is not collected.')}</small>}
     <ul>{summary.deliverables.map(item => <li key={item.path}><a href={assetUrl(item.path)} target="_blank" rel="noreferrer">{item.label}</a></li>)}</ul>
   </section>;
   const images = summary.deliverables.filter(item => item.kind === 'image');

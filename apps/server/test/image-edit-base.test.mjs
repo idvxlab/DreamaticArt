@@ -43,7 +43,7 @@ test('base references retain original inventory numbering across subsets and reo
   const duplicateNames = inputs.map(input => ({ ...input, title: '同名图片' }));
   assert.equal(selectBaseImage('以同名图片为底图', duplicateNames).baseImageMethod, 'fallback');
 });
-test('Pi Editor resolves semantic base roles using real IDs and verbatim evidence, with safe fallback on invalid or conflicting answers', async t => {
+test('Native Editor resolves semantic base roles using real IDs and verbatim evidence, with safe fallback on invalid or conflicting answers', async t => {
   const { createServer } = await import('node:http');
   const { mkdtemp, rm } = await import('node:fs/promises');
   const { join } = await import('node:path'); const { tmpdir } = await import('node:os');
@@ -52,14 +52,13 @@ test('Pi Editor resolves semantic base roles using real IDs and verbatim evidenc
   const prompt = '图二承担整个场景的承载画面，图一只提供人物元素';
   const server = createServer(async (req, res) => {
     calls++; let body = ''; for await (const chunk of req) body += chunk;
-    const data = JSON.parse(body); assert.ok(data.tools.some(tool => tool.function.name === 'select_base_image'));
+    if (mode === 'provider-failure') { res.writeHead(503); res.end('{}'); return; }
+    const data = JSON.parse(body); assert.equal(data.tools, undefined);
     if (data.messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === 'image_url'))) sawImageInputs = true;
-    const called = data.messages.some(message => message.role === 'tool');
     const args = { fileId: mode === 'invalid-id' ? 'fake.png' : inputs[1].id, evidence: mode === 'invented-evidence' ? 'invented base instruction' : JSON.stringify(data.messages).includes('沿用房间构图') ? '沿用房间构图' : '图二承担整个场景的承载画面', reason: 'Image 2 supplies the retained destination scene.' };
-    const delta = called ? { content: '# Base image\nSelected the retained scene.' } : { tool_calls: [{ index: 0, id: 'pick', type: 'function', function: { name: 'select_base_image', arguments: JSON.stringify(args) } }] };
-    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    for (const choice of [{ delta: { role: 'assistant', ...delta }, finish_reason: null }, { delta: {}, finish_reason: called ? 'stop' : 'tool_calls' }]) res.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, ...choice }] })}\n\n`);
-    res.end('data: [DONE]\n\n');
+    const content = `# select_base_image\n## file_id\n${args.fileId}\n## evidence\n${args.evidence}\n## reason\n${args.reason}`;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content } }], usage: { total_tokens: 10 } }));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
   const env = { DREAMATIC_API_KEY: 'fixture', DREAMATIC_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`, DREAMATIC_MODEL: 'fixture', DREAMATIC_CONTEXT_WINDOW: '32768', DREAMATIC_MAX_TOKENS: '8192' };
@@ -71,6 +70,11 @@ test('Pi Editor resolves semantic base roles using real IDs and verbatim evidenc
   assert.equal(visual.baseImageId, inputs[1].id); assert.equal(visual.baseImageMethod, 'model'); assert.equal(sawImageInputs, true);
   const missingVision = await resolveBaseImage({ ...options, prompt: '把人物放进房间场景，沿用房间构图', images: () => inputs.map(() => ({ data: Buffer.from('invalid image').toString('base64'), mimeType: 'image/png' })) });
   assert.equal(missingVision.baseImageMethod, 'fallback'); assert.equal(missingVision.baseImageId, inputs[0].id);
+  mode = 'provider-failure'; const activities = [];
+  const failed = await resolveBaseImage({ ...options, report: (event, usage) => activities.push({ event, usage }) });
+  assert.equal(failed.baseImageMethod, 'fallback');
+  assert.ok(activities.some(a => a.event.label === 'Model response' && a.event.state === 'failed' && a.usage && a.usage.tokens === undefined));
+  mode = 'valid';
   const before = calls;
   assert.equal((await resolveBaseImage({ ...options, prompt: '以图一为底图，以图二为基底' })).baseImageMethod, 'fallback'); assert.equal(calls, before);
   assert.equal((await resolveBaseImage({ ...options, prompt: '以图二为基底' })).baseImageMethod, 'explicit'); assert.equal(calls, before);

@@ -12,7 +12,7 @@ test('existing summary component renders native incomplete and delivered outcome
   const i18n = fileURLToPath(new URL('../src/i18n.tsx', import.meta.url));
   const summary = { schemaVersion: 2, engine: 'dreamatic-native', taskId: 't', outcome: 'blocked', modelCalls: { researcher: 3, designer: 5 }, reportedTokens: null, unreportedModelCalls: 8, imageCalls: 1, imageUsage: 'not_collected', durationMs: null, deliverables: [{ kind: 'document', path: 'runs/p/artifacts/design.md', label: 'Concept description' }] };
   const entry = 'virtual:native-summary';
-  const bundle = await build({ root, configFile: false, logLevel: 'silent', esbuild: { jsx: 'automatic' }, plugins: [{ name: 'native-summary', resolveId: id => id === entry ? entry : undefined, load: id => id === entry ? `import React from 'react';import {createRoot} from 'react-dom/client';import {CompletionSummary} from ${JSON.stringify(component)};import {I18nProvider} from ${JSON.stringify(i18n)};const root=createRoot(document.getElementById('root'));const base=${JSON.stringify(summary)};window.renderOutcome=(outcome)=>root.render(React.createElement(I18nProvider,null,React.createElement(CompletionSummary,{summary:{...base,outcome}})));window.renderOutcome('blocked');` : undefined }], build: { write: false, minify: false, rollupOptions: { input: entry } } });
+  const bundle = await build({ root, configFile: false, logLevel: 'silent', esbuild: { jsx: 'automatic' }, plugins: [{ name: 'native-summary', resolveId: id => id === entry ? entry : undefined, load: id => id === entry ? `import React from 'react';import {createRoot} from 'react-dom/client';import {CompletionSummary} from ${JSON.stringify(component)};import {I18nProvider} from ${JSON.stringify(i18n)};const root=createRoot(document.getElementById('root'));const base=${JSON.stringify(summary)};window.renderOutcome=(outcome)=>root.render(React.createElement(I18nProvider,null,React.createElement(CompletionSummary,{summary:{...base,outcome}})));window.renderTiming=()=>root.render(React.createElement(I18nProvider,null,React.createElement(CompletionSummary,{summary:{...base,durationMs:2000,timingIncomplete:true}})));window.renderMedia=()=>root.render(React.createElement(I18nProvider,null,React.createElement(CompletionSummary,{summary:{...base,imageUsage:'collected',mediaUsage:{executions:1,reconciliations:2,reportedTokens:70,unreportedAttempts:1,legacyAttempts:0}}})));window.renderOutcome('blocked');` : undefined }], build: { write: false, minify: false, rollupOptions: { input: entry } } });
   const js = bundle.output.find(item => item.type === 'chunk').code;
   const server = createServer((req, res) => { if (req.url === '/app.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(js); } else { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><div id="root"></div><script type="module" src="/app.js"></script>'); } });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -29,4 +29,13 @@ test('existing summary component renders native incomplete and delivered outcome
   await page.evaluate(() => window.renderOutcome('delivered'));
   await page.getByText('Design task completed', { exact: true }).waitFor();
   text = await page.locator('.completion-summary').innerText(); assert.match(text, /Unknown/);
+  await page.evaluate(() => window.renderTiming());
+  await page.waitForFunction(() => document.querySelectorAll('.completion-summary p')[3]?.textContent.includes('2'));
+  const timing = await page.locator('.completion-summary p').nth(3).innerText();
+  assert.doesNotMatch(timing, /Unknown/);
+  assert.match(await page.locator('.completion-summary').innerText(), /incomplete/);
+  await page.evaluate(() => window.renderMedia());
+  await page.getByText(/Media usage: Token 70/).waitFor();
+  assert.match(await page.locator('.completion-summary').innerText(), /Execution attempts: 1/);
+  assert.match(await page.locator('.completion-summary').innerText(), /Reconciliation attempts: 2/);
 });

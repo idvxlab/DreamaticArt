@@ -1,16 +1,27 @@
 import { modelFetch, ModelTransportError, networkCode } from './model-transport.js';
 /** Provider JSON transport only. Model content and handoffs use Markdown. */
-export interface ModelConfig { protocol: 'openai-completions' | 'openai-responses'; baseUrl: string; apiKey: string; model: string; maxOutputTokens: number; timeoutMs: number }
+export interface ModelConfig { maxTokensField?: 'max_tokens' | 'max_completion_tokens'; protocol: 'openai-completions' | 'openai-responses'; baseUrl: string; apiKey: string; model: string; maxOutputTokens: number; timeoutMs: number }
+export interface ModelMessage { role: 'system' | 'user' | 'assistant'; content: string; images?: Array<{ data: string; mimeType: string }> }
 export interface ModelReply { text: string; requestId?: string; usage?: Record<string, unknown> }
-export async function requestModel(config: ModelConfig, messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>, signal: AbortSignal, transport: typeof fetch = fetch): Promise<ModelReply> {
+export async function requestModel(config: ModelConfig, messages: ModelMessage[], signal: AbortSignal, transport: typeof fetch = fetch): Promise<ModelReply> {
   if (!config.model || !config.apiKey || !Number.isSafeInteger(config.maxOutputTokens) || config.maxOutputTokens < 1 || !Number.isSafeInteger(config.timeoutMs) || config.timeoutMs < 1) throw new Error('Invalid model configuration');
   if (!['openai-completions', 'openai-responses'].includes(config.protocol)) throw new Error('Unsupported protocol');
   if (!config.baseUrl?.trim()) throw new Error('Configure reasoning provider, model and API key in System Settings');
+  if (config.maxTokensField && !['max_tokens', 'max_completion_tokens'].includes(config.maxTokensField)) throw new Error('Unsupported output token field');
   const responses = config.protocol === 'openai-responses';
   const url = new URL(config.baseUrl.replace(/\/+$/, '') + (responses ? '/responses' : '/chat/completions'));
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid provider endpoint');
+  let imageBytes = 0;
+  for (const message of messages) for (const image of message.images ?? []) {
+    if (message.role !== 'user' || !/^image\/(png|jpeg|webp|gif)$/.test(image.mimeType) || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)) throw new Error('Invalid model image input');
+    imageBytes += Buffer.byteLength(image.data, 'base64');
+    if (imageBytes > 20 * 1024 * 1024) throw new Error('Model images exceed input budget');
+  }
+  if (messages.flatMap(m => m.images ?? []).length > 8) throw new Error('Too many model images');
+  const content = (message: ModelMessage) => !message.images?.length ? message.content : [responses ? { type: 'input_text', text: message.content } : { type: 'text', text: message.content }, ...message.images.map(image => responses ? { type: 'input_image', image_url: `data:${image.mimeType};base64,${image.data}` } : { type: 'image_url', image_url: { url: `data:${image.mimeType};base64,${image.data}` } })];
+  const wire = messages.map(message => ({ role: message.role, content: content(message) }));
   const combined = AbortSignal.any([signal, AbortSignal.timeout(config.timeoutMs)]);
-  const response = await modelFetch(url, { method: 'POST', signal: combined, headers: { Authorization: 'Bearer ' + config.apiKey, 'Content-Type': 'application/json' }, body: JSON.stringify(responses ? { model: config.model, input: messages.map(m => ({ role: m.role, content: m.content })), max_output_tokens: config.maxOutputTokens, stream: false } : { model: config.model, messages, max_tokens: config.maxOutputTokens, stream: false }) }, transport);
+  const response = await modelFetch(url, { method: 'POST', signal: combined, headers: { Authorization: 'Bearer ' + config.apiKey, 'Content-Type': 'application/json' }, body: JSON.stringify(responses ? { model: config.model, input: wire, max_output_tokens: config.maxOutputTokens, stream: false } : { model: config.model, messages: wire, [config.maxTokensField ?? 'max_tokens']: config.maxOutputTokens, stream: false }) }, transport);
   const rawId = response.headers.get('x-request-id') ?? response.headers.get('request-id');
   const providerId = rawId && /^[\w.:-]{1,160}$/.test(rawId) ? rawId : undefined;
   if (!response.ok) { await response.body?.cancel(); throw new Error('Model HTTP ' + response.status + (providerId ? '; requestId=' + providerId : '')); }

@@ -1,3 +1,4 @@
+import { nativeVideoPosters } from './native/artifact-poster.js';
 import { resolveProjectClassification, type ProjectClassification } from '@dreamatic/project-data';
 import { hasUnifiedContext, syncProjectContext, readRunContext, CONTEXT_FILES } from "@dreamatic/project-data";
 import type { Dirent } from "node:fs";
@@ -291,6 +292,9 @@ async function generatedVideoAssets(runDir: string) {
       if (posterPath) posters.add(posterPath);
     }
   } catch { /* Historical projects may not have a generated-media manifest. */ }
+  for (const asset of await nativeVideoPosters(runDir).catch(() => [])) {
+    videos.set(asset.path, { posterPath: asset.posterPath }); posters.add(asset.posterPath);
+  }
   return {videos,posters};
 }
 

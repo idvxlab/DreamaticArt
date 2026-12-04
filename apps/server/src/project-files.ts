@@ -1,3 +1,4 @@
+import { nativeVideoPosters } from './native/artifact-poster.js';
 import { findSolutionVersion, readSolutionFile } from './solution-versions.js';
 import { readFile, readdir, realpath, stat, writeFile, rename, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -143,6 +144,12 @@ export async function projectFiles(workspace: string, id: string): Promise<Proje
       const file = files.find(file => file.id === receipt.outputId);
       if (file && typeof receipt.posterId === 'string' && /^inputs\/user-assets\/[a-zA-Z0-9._-]+\.jpg$/.test(receipt.posterId)) file.posterId = receipt.posterId;
     } catch { /* Incomplete receipts do not hide otherwise available assets. */ }
+  }
+  for (const asset of await nativeVideoPosters(root).catch(() => [])) {
+    const file = files.find(file => file.path === asset.path);
+    if (file) file.posterId = asset.posterPath;
+    const posterIndex = files.findIndex(file => file.path === asset.posterPath);
+    if (posterIndex >= 0) files.splice(posterIndex, 1);
   }
   const names = await readMediaNames(root);
   for (const file of files) {

@@ -1,3 +1,4 @@
+import { observeTiming } from './timing.js';
 import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -37,6 +38,7 @@ export class TaskStore {
       if (current.lastSeq !== expectedSeq || current.fencingToken !== fencingToken) throw new Error('Stale command or execution');
       const state = update(structuredClone(current));
       if (state.taskId !== current.taskId || state.projectId !== current.projectId || state.fencingToken < fencingToken) throw new Error('Invalid identity change');
+      observeTiming(state.timing);
       state.lastSeq = expectedSeq + 1;
       const record: Commit = { schemaVersion: 1, commandId, seq: state.lastSeq, fencingToken: state.fencingToken, previousHash: this.digest, stateHash: hash(state), state };
       const file = await open(join(this.directory, 'events.jsonl'), 'a');

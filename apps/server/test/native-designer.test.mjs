@@ -94,7 +94,7 @@ test('existing conversation continues research into Designer, real document work
     assert.deepEqual((await workflowInventory(root, 'sample')).find(e => e.planningGraph).planningGraph, graph); assert.ok(workflow.some(e => e.actor === 'Builder' && e.status === 'completed'));
     const summary = workflow.find(e => e.nativeCompletion)?.nativeCompletion;
     assert.equal(summary.outcome, 'delivered'); assert.equal(summary.modelCalls.designer, 6);
-    assert.equal(summary.reportedTokens, null); assert.equal(summary.durationMs, null);
+    assert.equal(summary.reportedTokens, null); assert.ok(summary.durationMs >= 0);
     assert.equal(summary.deliverables.length, 2);
     assert.ok(workflow.some(e => e.label === '规划动作已执行'));
     assert.ok(workflow.some(e => e.label === '完备性评估'));

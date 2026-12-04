@@ -329,3 +329,96 @@ PlanningDag 使用本地确定性拓扑分层、SVG实线/虚线箭头和HTML按
 实际产物离线验证：仅复制矿车任务现有文档/图片到临时项目，验证摘要后本地组装并保存一个版本（3 个交付物），模型调用 0；临时目录随后清理，原任务状态/日志/产物不修改。未重启或中断用户服务，未触发付费媒体请求，未自动扩预算。修复需安全重启后端加载；继续原失败任务走正常入口，可复用原媒体。
 
 最终验证：完整服务端回归 268/268 通过；根级 `npm run check`、`npm run build`、`git diff --check` 通过。构建仍提示既有前端 chunk 超过 500 kB，本轮没有新增前端依赖或修改界面组件。
+
+## 2026-12-04：计划执行——视频伴随封面与活跃区间计量
+
+先编写 `docs/HARNESS-NEXT-STEPS.md`，规定视频封面链路的输入、运行逻辑、验收与后续批次，再实施本批。新模型上下文/交接继续使用 Markdown；没有修改冻结计划、让 Builder 结果进入 Designer 或新增 Pi 调用。
+
+### 视频封面
+
+原生 Artifact 增加可选 posterPath/posterDigest；video 工作流复用远端服务已有封面，校验路径、哈希、格式和可解码性后保存内容寻址 JPEG。缺失元数据的已有产物保持可读；不为补封面发起模型调用。
+
+Builder 缓存验收、Showcase 消费和 DeliveryBundle 提交都校验伴随封面。Showcase 提供真实 poster URL；纯视频方案的 version.coverPath/heroId 指向视频封面与节点，视频元数据登记 posterPath。版本目录保存封面独立副本及摘要，根目录封面被篡改不改变已保存版本。正式媒体清单复用原 ProjectOverview/文件预览字段，封面从独立图片列表中去重，不额外计入交付图片数量。
+
+新增 artifact-poster.ts 统一校验，拒绝缺一半元数据、越界路径、符号链接逃逸、非图片载荷及摘要不匹配。当前清单索引只读正式 manifest；构建中封面可通过 Showcase/产物数据消费，尚未为未提交版本新增独立媒体清单。
+
+### 活跃区间计量
+
+新增 native/timing.ts，计量属于应用状态，不来自模型输出。每个被接受的执行段使用唯一 ID 和进程单调时钟；TaskStore 每次提交更新已观测时长，正常结束时关闭，下一轮用户回答创建新段。并行节点只占一个外层执行区间，不累加节点时长；等待用户、暂停和离线不纳入执行段。
+
+恢复遇到未闭合段，只保留最后耐久检查点的观测值并标记 incomplete，不用恢复时刻补齐缺失时间。即使崩溃前阶段已经保存为 needs_input/delivered，仍关闭遗留 activeId，同时保留原阶段，不把完成/等待误改成 interrupted。旧任务缺少时长保持 unknown；从中途接入的计量也标为不完整。
+
+NativeRunSummary.durationMs 可为已观测数值或 null，另带 timingIncomplete；原 CompletionSummary 卡展示实际数值与现有“不完整，仅计已观测时间”提示。模型/图片/视频用量和金额预算尚未在本批补齐，缺报继续保留，不虚填零。本计量覆盖执行段，不声称已有分阶段完整耗时或费用账本。
+
+### 验证与边界
+
+封面专项（video/delivery）8 项通过；新增真实本地 ffmpeg 视频/封面、版本独立副本、原媒体索引/文件预览、篡改及路径拒绝断言。封面批完整服务端回归269项通过。计量接入后55项原生专项通过；原总结卡 Chromium 测试通过，覆盖未知耗时、已观测数值与 incomplete 提示。根级类型检查及完整构建通过，保留既有前端 chunk 大于500kB提示。最终完整回归结果随后补记。
+
+没有重启正在运行的服务，没有修改用户任务日志、扩展付费预算或调用真实生成接口。仍需媒体 usage/预算策略、受控引用帧、Pi 编辑路径替换和最终零依赖发行验证。
+
+最终完整服务端回归：271/271 通过；`git diff --check` 通过。前端本批未重跑整套 UI 回归，已完成根级类型检查/构建及实际 Chromium 原生总结卡专项，不将其表述为全部 UI 已验收。
+
+## 2026-12-04：分析、计划与媒体用量账本
+
+按 HARNESS-NEXT-STEPS.md 本轮新增的分析/步骤实施。审查确认图片服务在下载前已有 onUsage，原生流程却未接收；原 attempts 混合恢复查询，不能直接称为计费调用。Pi 仍直接存在于 agent-session、design-pipeline、skill-policy、showcase 与多个编辑/修订调用者；本批不以删除或关闭现有能力代替迁移。
+
+### 本批实现
+
+- native/media-usage.ts 定义程序拥有的媒体尝试记录：稳定 ID、image/video、execute/reconcile、reserved/reported/unknown、合法 Token 数值或 null。只接受非负安全整数；优先总数，否则使用完整输入+输出，不把缓存/reasoning 细项重复累计。
+- Builder 先在任务日志保存预留，再进入工作流。并行调度共享记录中的预留；缓存验证不会增加执行记录。恢复查询独立计数，旧记录缺少账本部分保守记为 legacyAttempts，不退款、不重置累计消耗。
+- 图片工作流接现有 onUsage，响应已接受但下载/解码/验收失败也保留已报告用量。兼容返回值携带 usage 的工作流注入；重复同值回报幂等，冲突回报拒绝，不覆盖原值。
+- 程序侧 maxMediaExecutions 限制媒体 execute 次数，默认冻结图中媒体节点数；查询不消耗新生成额度。限额触发时节点 blocked，在副作用之前拒绝。该限制计调度尝试，不保证 provider 内部 HTTP 请求次数，也不是货币预算；视频作业服务的提交/查询事实仍以 video-tasks 为准。
+- 原生总结单列模型 Token、媒体已报告 Token、execute/reconcile 数量和缺报。无回报显示 unknown，不填零；实际回报零保持零；视频目前没有统一 usage 接口，保留缺报。旧媒体记录未采集的部分保持 legacy 状态。模型统计复用同一合法数字规范化，不再只识别 total_tokens。
+- 前端复用 CompletionSummary 与翻译，不新增控制台。账本是 JSON/JSONL 程序状态，未放入模型 Markdown 交接，没有让 Builder 输出反馈到 Designer。
+
+### 验证与边界
+
+新增5项用量测试：下载前落账、下载失败后保留、重复回报幂等、并行限额、缓存不重复扣、查询不当作生成、缺报和旧记录、数值/细项口径。原生专项60项通过；根级类型检查和完整构建通过；Chromium 总结卡专项通过，断言媒体已报告值、execute/query 数量与原有未知/计时逻辑。最终文案调整后专项再次验证；完整服务端结果另记。
+
+未调用真实模型或媒体接口、未重启服务、未改写用户任务日志或自动增加其预算。金额/token 上限预留结算、价格未知政策、视频提供商计量、全局资源配额和相关配置 UI 尚未完成，因此不能宣称完整预算系统。后续优先建立明确配置及失败保留策略，再迁移全部 Pi 编辑调用、依赖及打包验证。
+
+最终验证：完整服务端回归276/276通过；最终总结卡Chromium专项1/1通过；根级check/build及git diff --check通过。前端未重跑全量UI测试，不将专项验证表述为全部界面已验收。
+
+## 2026-12-04：分析与计划后迁移编辑判断入口
+
+按 HARNESS-NEXT-STEPS.md 的“两个编辑判断入口”计划实施，保留已有工作区改动。分析显示无工具操作分类仍创建 Pi 临时会话，底图语义判断通过 Pi tool-call 获取三个字段；这两条有限判断先迁移，避免直接删除 agent-session 破坏其他编辑/方案工作流。
+
+### 实施
+
+- solution-intent.ts 使用原生一次模型调用，输入为 Markdown 的用户请求、候选与来源，输出 # classify_intent / ## operations。应用限制为已提供的6类操作子集，拒绝未知或重复结果；空列表表示未知；取消前后均检查信号，12秒总截止。不再创建临时目录、Pi 会话或工具。
+- image-edit-base.ts 保留单图/明确指定/推定场景的确定性优先与冲突回退；仅剩余语义歧义发起原生 Editor 调用。输出 # select_base_image 的 file_id/evidence/reason，由应用校验真实ID、原请求逐字引用与有界理由。未知、坏ID、虚构证据、非法图片、提供商失败时仍安全回退；外部取消继续抛出，不能假装已选择。
+- 视觉输入保留：显式图片经本地有界尺寸/格式检查，最多8张、合计20MB；原生客户端分别编码 Chat Completions text/image_url 和 Responses input_text/input_image。JSON仅作为API传输；模型上下文与选择答复均为Markdown，无伪造工具事件。
+- 抽取 native/model-config.ts，按 researcher/designer/editor/builder 读取原配置；Researcher 保留同名导出，避免改变现有调用。显式环境的能力配置不会从 process.env 意外借用。保留模型输出上限、上下文校验和声明的 max_tokens / max_completion_tokens 选择，Responses 保持独立 max_output_tokens。
+- 底图响应经现有编辑活动日志保存真实usage；未报告保持未知，已报告零值保留。提供商失败后记录未知调用与失败状态。操作分类仍未接入全局金额/token账本，不宣称完整计费治理。
+
+### 验证与限制
+
+迁移后的底图本机模拟模型测试3项通过，保留视觉输入、无效图片、坏ID、虚构证据、冲突/明确引用不发请求、缺配置回退及取消断言，并补提供商失败计量。新意图/配置/传输专项9项通过（其中6项为既有网络传输专项），覆盖候选约束、取消后的迟到结果、环境隔离、两种API视觉编码、数量与角色限制及输出Token字段。
+
+根级check/build与git diff --check通过。完整服务端回归279项通过；之后补充失败计量与Token字段专项再次通过，最终完整回归另记。前端本批没有代码变更，不宣称已做全量UI目视验收；没有用真实密钥请求外部模型、重启运行服务或修改用户任务记录。
+
+两个源文件已无 agent-session、Pi SDK、工具类型或会话API引用。仍有 editor-agent、solution-revision、solution-showcase、solution-video-revision、video-edit、solution-model、design-pipeline、skill-policy 与 showcase 等旧调用/共享包装，Pi依赖未删除。下一批先把这些流程的可执行领域动作从工具包装中抽出，再逐项迁移；完整原生编辑协调、扩展thinking控制、金额预算和发行零依赖门禁尚未完成。
+
+最终完整服务端回归279/279通过；根级构建成功；最终源码与编译JS检查确认两个判断入口不再加载agent-session/Pi，git diff --check通过。其余共享模块和编辑执行器仍需迁移，未删Pi包。
+
+## 2026-12-04：分析与计划后迁移视频编辑规划
+
+先在 HARNESS-NEXT-STEPS.md 追加分析及验收：video-edit 执行已有本地媒体与远程作业服务，规划却为一次操作判断创建 Pi 会话；Showcase 重组仍涉及方向/HTML多阶段检查点，不能粗暴改成无校验生成。本轮先迁移视频规划，保留媒体执行边界及全部既有操作。
+
+### 实施
+
+- 新增 native/edit-call.ts：按 editor/builder 角色配置执行一次有界模型请求，使用 system/context Markdown；具有上下文字符上限、截止及取消传播、真实回报 Token/未知用量活动记录。它不提供通用工具调度、任意文件读取或副作用重试，不模拟 Pi 会话。
+- video-edit.ts 不再导入 agent-session、solution-model 或 Pi 工具类型。自然语言规划改用 # plan_video_edit 的操作与参数，或 # request_clarification；模型不执行视频生成或本地剪辑。
+- Markdown解析限定字段，验证数值、布尔值、画幅、分辨率及操作参数互斥；保留省略字段的继承语义和显式 audio:false。trim 起止可用小数；生成 duration 为正整数秒。未知字段、重复字段、无效/矛盾值拒绝。
+- 配置上下文改为 Markdown，列出启用状态及已验证/未知能力，不把 JSON 能力串作为模型交接。多目标先要求澄清；生成/原生修改/图生视频须配置启用并具备相应明确能力，不把未验证的修改默认为重生成。
+- 保留 /trim、/mute、/cover 确定性命令、原 executeVideoEdit 和持久任务服务。实际执行仍检查素材类型、原媒体时长、画幅/音频继承、能力、相关次数/字节限制及远程任务未知状态。规划不重新生成任何媒体。
+
+### 验证与边界
+
+新增3项规划/有限调用测试并与既有 video.test 一起执行：19项通过。覆盖合法/非法Markdown字段、未知操作、冲突参数、显式false和默认继承、clarification、真实零Token/缺报、取消后的迟到结果、本地命令不调模型、未验证能力拦截及多目标无模型调用。测试仅启动本机模拟模型；本地视频由ffmpeg生成，无真实付费请求。
+
+根级check/build通过，保留既有前端chunk大于500kB提示；git diff --check通过。本批没有修改前端组件，不宣称完成新的全套UI目视验收，也未重启用户服务、改写任务日志或重置预算。完整服务端回归结果随后补记。
+
+剩余 Pi 重点：editor-agent 的自然语言协调、solution-revision/video-revision/showcase 多阶段规划、solution-model、旧design-pipeline、skill-policy及showcase工具包装。金额预算、全局配额和高级thinking协议仍未完成。本批迁移的是视频编辑规划，不代表所有编辑执行路径或Pi依赖已经移除。
+
+最终完整服务端回归282/282通过；源码与编译产物确认 video-edit 不再引用 agent-session/solution-model，git diff --check通过。Pi 包仍保留在剩余执行路径中，未宣称零依赖。

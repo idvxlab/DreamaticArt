@@ -469,5 +469,10 @@
   "Saved": "Saved",
   "Failed / blocked": "Failed / blocked",
   "pending": "pending",
-  "retry_wait": "retry_wait"
+  "retry_wait": "retry_wait",
+  "Media usage": "Media usage",
+  "Execution attempts": "Execution attempts",
+  "Reconciliation attempts": "Reconciliation attempts",
+  "Model tokens": "Model tokens",
+  "Media usage is incomplete.": "Media usage is incomplete."
 }

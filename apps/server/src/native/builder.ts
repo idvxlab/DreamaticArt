@@ -1,18 +1,20 @@
+import { reportedTokens, mediaSummary, type MediaAttempt } from './media-usage.js';
 import type { ArtifactNode, Plan } from './contracts.js';
 import { hash, validatePlan } from './validation.js';
-export interface Artifact { path: string; digest: string; type: string }
-export interface NodeRecord { status: 'pending' | 'running' | 'succeeded' | 'failed' | 'blocked'; key: string; attempts: number; outputs?: Record<string, Artifact>; error?: string }
+export interface Artifact extends PosterReference { path: string; digest: string; type: string }
+import type { PosterReference } from './artifact-poster.js';
+export interface NodeRecord { status: 'pending' | 'running' | 'succeeded' | 'failed' | 'blocked'; key: string; attempts: number; outputs?: Record<string, Artifact>; mediaAttempts?: MediaAttempt[]; error?: string }
 export interface Workflow {
   version: string;
   /** Only registered workflows with durable remote identity can reconcile interrupted attempts. */
   reconcile?: Workflow['execute'];
-  execute(node: ArtifactNode, inputs: Record<string, Artifact>, signal: AbortSignal): Promise<Record<string, Artifact>>;
+  execute(node: ArtifactNode, inputs: Record<string, Artifact>, signal: AbortSignal, context?: { recordUsage: (usage: unknown) => Promise<void> }): Promise<Record<string, Artifact>>;
   verify(node: ArtifactNode, outputs: Record<string, Artifact>): Promise<boolean>;
 }
 /** Deterministic scheduling only. Never calls Designer or changes the frozen plan. */
 export async function buildPlan(options: {
   plan: Plan; executionSpecHash: string; workflows: Record<string, Workflow>;
-  records: Record<string, NodeRecord>; concurrency: number; signal: AbortSignal;
+  records: Record<string, NodeRecord>; concurrency: number; maxMediaExecutions?: number; signal: AbortSignal;
   save: (records: Record<string, NodeRecord>) => Promise<void>;
 }): Promise<Record<string, NodeRecord>> {
   validatePlan(options.plan);
@@ -32,6 +34,9 @@ export async function buildPlan(options: {
   const recovering = new Set(nodes.filter(n => ['running', 'failed', 'blocked'].includes(records[n.id]!.status) && options.workflows[n.workflowRef]!.reconcile).map(n => n.id));
   for (const id of recovering) records[id]!.status = 'pending';
   for (const record of Object.values(records)) if (record.status === 'blocked') record.status = 'pending';
+  const mediaIds = nodes.filter(n => n.kind === 'image' || n.kind === 'video').map(n => n.id);
+  const mediaLimit = options.maxMediaExecutions ?? mediaIds.length;
+  if (!Number.isSafeInteger(mediaLimit) || mediaLimit < 0) throw new Error('Invalid media execution budget');
   const active = new Map<string, Promise<void>>();
   let schedulerFailure: unknown;
   const start = (node: ArtifactNode) => {
@@ -48,17 +53,31 @@ export async function buildPlan(options: {
         return;
       }
       if (recovering.has(node.id) && record.key && record.key !== key) throw new Error('Reconciliation specification changed: ' + node.id);
+      let attempt: MediaAttempt | undefined;
+      if (node.kind === 'image' || node.kind === 'video') {
+        const usage = mediaSummary(records, mediaIds);
+        if (!recovering.has(node.id) && usage.executions + usage.legacyAttempts >= mediaLimit) { record.status = 'blocked'; record.error = 'Media execution budget exhausted'; await save(); return; }
+        attempt = { id: key + ':' + (record.attempts + 1), kind: node.kind, operation: recovering.has(node.id) ? 'reconcile' : 'execute', status: 'reserved', tokens: null };
+        (record.mediaAttempts ??= []).push(attempt);
+      }
+      const recordUsage = async (raw: unknown) => {
+        if (!attempt) throw new Error('Usage outside a media attempt');
+        const tokens = reportedTokens(raw);
+        if (attempt.status === 'reported') { if (attempt.tokens !== tokens) throw new Error('Conflicting media usage receipt'); return; }
+        attempt.tokens = tokens; attempt.status = tokens === null ? 'unknown' : 'reported'; await save();
+      };
       record.status = 'running'; record.key = key; record.attempts++; delete record.error;
       await save();
       try {
         options.signal.throwIfAborted();
-        const outputs = await (recovering.has(node.id) ? workflow.reconcile! : workflow.execute)(node, inputs, options.signal);
+        const outputs = await (recovering.has(node.id) ? workflow.reconcile! : workflow.execute)(node, inputs, options.signal, { recordUsage });
         options.signal.throwIfAborted();
         if (node.outputs.some(p => !outputs[p.name] || outputs[p.name]!.type !== p.type || !outputs[p.name]!.digest || !outputs[p.name]!.path) || !await workflow.verify(node, outputs)) throw new Error('Artifact acceptance failed');
         record.outputs = outputs; record.status = 'succeeded';
       } catch (error) {
         record.status = 'failed'; record.error = error instanceof Error ? error.message : String(error);
       }
+      if (attempt?.status === 'reserved') attempt.status = 'unknown';
       await save();
     })().catch(error => { schedulerFailure ??= error; }).finally(() => { active.delete(node.id); });
     active.set(node.id, run);

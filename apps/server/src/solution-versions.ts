@@ -1,3 +1,4 @@
+import { readArtifactPoster } from './native/artifact-poster.js';
 import { HTML_CONTENT_TYPES, physicalRunFile } from '@dreamatic/project-data';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
@@ -322,7 +323,7 @@ export interface DeliveryBundle {
   taskId: string; planHash: string; executionSpecHash: string; title: string;
   requirementVersion: string; research: string; design: string;
   presentation?: import('./native/delivery.js').DeliveryPresentation;
-  artifacts: Array<{ id: string; kind: 'document' | 'image' | 'video' | 'showcase'; path: string; digest: string }>;
+  artifacts: Array<{ id: string; kind: 'document' | 'image' | 'video' | 'showcase'; path: string; digest: string; posterPath?: string; posterDigest?: string }>;
 }
 export async function commitNativeDelivery(workspace: string, runId: string, bundle: DeliveryBundle): Promise<string> {
   const root = await solutionProjectDirectory(workspace, runId);
@@ -335,6 +336,9 @@ export async function commitNativeDelivery(workspace: string, runId: string, bun
     if (!/^artifacts\/native-[\w.-]+$/.test(artifact.path)) throw new Error('Invalid native artifact path');
     const bytes = await read(root, artifact.path);
     if (hash(bytes) !== artifact.digest) throw new Error('Delivery artifact changed');
+    if (artifact.kind !== 'video' && (artifact.posterPath !== undefined || artifact.posterDigest !== undefined)) throw new Error('Only video artifacts may carry a poster');
+    const poster = await readArtifactPoster(root, artifact);
+    if (poster) files.set(artifact.posterPath!, poster);
     files.set(artifact.path, bytes);
     if (artifact.kind === 'showcase') files.set(page, bytes);
   }
@@ -342,7 +346,8 @@ export async function commitNativeDelivery(workspace: string, runId: string, bun
   files.set('manifest.json', manifest);
   const hashes = Object.fromEntries([...files].map(([path, bytes]) => [path, hash(bytes)]));
   const id = hash(JSON.stringify(hashes)), cover = bundle.artifacts.find(a => a.kind === 'image');
-  const version: SolutionVersion = { id, runId, title: bundle.title, createdAt: new Date().toISOString(), parentIds: [], taskId: bundle.taskId, designPath: design, showcasePath: page, exhibitionStatus: 'missing', coverPath: cover?.path ?? page, heroId: cover?.id ?? pages[0]!.id, images: bundle.artifacts.filter(a => a.kind === 'image').map(a => ({ id: a.id, path: a.path })), videos: bundle.artifacts.filter(a => a.kind === 'video').map(a => ({ id: a.id, path: a.path, title: a.id })), files: hashes };
+  const videoCover = bundle.artifacts.find(a => a.kind === 'video' && a.posterPath);
+  const version: SolutionVersion = { id, runId, title: bundle.title, createdAt: new Date().toISOString(), parentIds: [], taskId: bundle.taskId, designPath: design, showcasePath: page, exhibitionStatus: 'missing', coverPath: cover?.path ?? videoCover?.posterPath ?? page, heroId: cover?.id ?? videoCover?.id ?? pages[0]!.id, images: bundle.artifacts.filter(a => a.kind === 'image').map(a => ({ id: a.id, path: a.path })), videos: bundle.artifacts.filter(a => a.kind === 'video').map(a => ({ id: a.id, path: a.path, title: a.id, ...(a.posterPath ? { posterPath: a.posterPath } : {}) })), files: hashes };
   await publishVersion(root, version, files);
   // Immutable version is durable before updating convenience projections. Retry reuses the same version ID.
   for (const [path, bytes] of files) {

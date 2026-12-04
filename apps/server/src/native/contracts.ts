@@ -26,6 +26,7 @@ export interface Contract {
   thresholds: Record<Dimension, number>;
 }
 export interface TaskSnapshot {
+  timing?: import('./timing.js').RunTiming;
   schemaVersion: 1; engine: 'dreamatic-native'; taskId: string; projectId: string;
   research?: import('./researcher.js').ResearchState;
   contract?: Contract;

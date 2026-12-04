@@ -1,3 +1,5 @@
+import { mediaSummary, reportedTokens } from './native/media-usage.js';
+import { beginTiming, closeTiming, observedDuration } from './native/timing.js';
 import { planningGraph } from './native/graph-view.js';
 import { nativeVideoAvailable, validateVideoPlan } from './native/video.js';
 import { videoSettings } from './video-config.js';
@@ -99,8 +101,9 @@ export class SessionRegistry {
 
     }
     const calls = [...research.usage, ...(state.design?.usage ?? [])];
-    const totals = calls.map(call => call.usage?.total_tokens).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0);
-    const summary: import('@dreamatic/project-data').NativeRunSummary = { schemaVersion: 2, engine: 'dreamatic-native', taskId: view.id, outcome: state.phase, modelCalls: { researcher: research.calls, designer: state.design?.calls ?? 0 }, reportedTokens: totals.length ? totals.reduce((a, b) => a + b, 0) : null, unreportedModelCalls: research.calls + (state.design?.calls ?? 0) - totals.length, imageCalls: state.plan?.nodes.filter(n => n.kind === 'image').reduce((count, n) => count + (state.build?.[n.id]?.attempts ?? 0), 0) ?? 0, imageUsage: 'not_collected', durationMs: null, deliverables: state.plan?.nodes.filter(n => state.build?.[n.id]?.status === 'succeeded' && n.deliverable).map(n => ({ kind: n.kind === 'showcase' ? 'page' : n.kind, path: `runs/${view.projectId}/${state.build![n.id]!.outputs!.file!.path}`, label: String(n.contentSpec.title) })) ?? [] };
+    const totals = calls.map(call => reportedTokens(call.usage)).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0);
+    const mediaUsage = mediaSummary(state.build ?? {}, state.plan?.nodes.filter(n => n.kind === 'image' || n.kind === 'video').map(n => n.id) ?? []);
+    const summary: import('@dreamatic/project-data').NativeRunSummary = { schemaVersion: 2, engine: 'dreamatic-native', taskId: view.id, outcome: state.phase, modelCalls: { researcher: research.calls, designer: state.design?.calls ?? 0 }, reportedTokens: totals.length ? totals.reduce((a, b) => a + b, 0) : null, unreportedModelCalls: research.calls + (state.design?.calls ?? 0) - totals.length, imageCalls: state.plan?.nodes.filter(n => n.kind === 'image').reduce((count, n) => count + (state.build?.[n.id]?.attempts ?? 0), 0) ?? 0, imageUsage: mediaUsage.legacyAttempts ? 'not_collected' : 'collected', mediaUsage, durationMs: observedDuration(state.timing), timingIncomplete: state.timing?.incomplete ?? true, deliverables: state.plan?.nodes.filter(n => state.build?.[n.id]?.status === 'succeeded' && n.deliverable).map(n => ({ kind: n.kind === 'showcase' ? 'page' : n.kind, path: `runs/${view.projectId}/${state.build![n.id]!.outputs!.file!.path}`, label: String(n.contentSpec.title) })) ?? [] };
     if (state.presentation) summary.deliverables.push({ kind: 'page', path: `runs/${view.projectId}/${state.presentation.artifact.path}`, label: '项目展示页（应用本地装配）' });
     await atomicWrite(join(root, 'native/tasks', view.id, 'summary.json'), summary);
     await atomicWrite(join(root, 'native/view.json'), { searchLog: research.searchLog ?? [], summary, phase: state.phase, messages: research.messages, pending: research.pending ?? null, report: research.report ?? null, calls: research.calls, turnCalls: research.turnCalls ?? 0, clarificationRound: research.clarificationRound ?? 0, maxCalls: research.maxCalls, error: research.error ?? state.design?.error ?? null, researchError: research.error ?? null, build: state.build ?? null, presentation: state.presentation ?? null, deliveryVersion: state.deliveryVersion ?? null, design: state.design ? { graph: planningGraph(state), events: state.design.events ?? [], waitingSince: state.design.waitingSince ?? null, calls: state.design.calls, maxCalls: state.design.maxCalls, revision: state.planRevision, planHash: state.planHash ?? null, feedback: state.design.feedback, scores: Object.fromEntries(Object.entries(state.reviews).map(([key, review]) => [key, review!.items.map(item => item.score)])) } : null });
@@ -123,7 +126,7 @@ export class SessionRegistry {
         delete view.recoveryError;
         this.#sessions.set(view.id, view);
         const store = await this.store(view), state = store.view();
-        if (['researching', 'planning', 'building'].includes(state.phase) && state.lastSeq > 0) await store.commit(randomUUID(), state.lastSeq, state.fencingToken, s => { finishPlanningWait(s, true); return { ...s, phase: 'interrupted', fencingToken: s.fencingToken + 1 }; });
+        if (state.timing?.activeId || (['researching', 'planning', 'building'].includes(state.phase) && state.lastSeq > 0)) await store.commit(randomUUID(), state.lastSeq, state.fencingToken, s => { closeTiming(s.timing, true); finishPlanningWait(s, true); return { ...s, phase: ['researching', 'planning', 'building'].includes(s.phase) ? 'interrupted' : s.phase, fencingToken: s.fencingToken + 1 }; });
         await this.project(view, store);
       } catch (error) {
         view.recoveryError = view.recoveryError === 'PROJECT_DELETED' ? 'PROJECT_DELETED' : (error instanceof Error ? error.message : String(error));
@@ -154,6 +157,7 @@ export class SessionRegistry {
     try {
       const store = await this.store(view); let state = store.view();
       if (state.research?.acceptedRequests?.includes(requestId)) { emit({ type: 'snapshot', session: this.view(id) }); emit({ type: 'workflow_snapshot', workflow: await workflowInventory(this.workspaceDir, projectId) }); return; }
+      if (state.phase !== 'delivered') state = await store.commit(randomUUID(), state.lastSeq, state.fencingToken, s => ({ ...s, timing: beginTiming(s.timing, randomUUID(), s.lastSeq > 0) }));
       if (state.research?.report) {
         if (state.phase === 'delivered') throw new Error('Design already delivered. Use the existing edit or new-project entry.');
         if (state.plan && state.frozenPlanHash === state.planHash && ['plan_ready', 'interrupted', 'failed', 'blocked'].includes(state.phase)) { await this.build(view, store, controller.signal, emit); return; }
@@ -177,7 +181,12 @@ export class SessionRegistry {
       if (store && ['researching', 'planning', 'building'].includes(store.view().phase)) { const current = store.view(); await store.commit(randomUUID(), current.lastSeq, current.fencingToken, s => { const message = controller.signal.aborted ? 'Stopped; progress retained.' : String(error); const origin = s.phase; s.phase = controller.signal.aborted ? 'interrupted' : (s.research!.turnCalls ?? s.research!.calls) >= s.research!.maxCalls ? 'budget_exhausted' : 'failed'; if (origin !== 'researching' && s.design) s.design.error = message; else s.research!.error = message; return s; }); await this.project(view, store); }
       throw error;
     } finally {
+      try {
+        const store = this.#stores.get(id);
+        if (store?.view().timing?.activeId) { const current = store.view(); await store.commit(randomUUID(), current.lastSeq, current.fencingToken, s => { closeTiming(s.timing); return s; }); await this.project(view, store); }
+      } finally {
       this.#running.delete(id); view.running = false; this.onBusyChanged?.(this.busy); finish();
+      }
       await this.persist(); emit({ type: 'snapshot', session: this.view(id) }); emit({ type: 'workflow_snapshot', workflow: await workflowInventory(this.workspaceDir, projectId) });
     }
   }
@@ -212,7 +221,7 @@ export class SessionRegistry {
     } });
     if (state.plan!.nodes.some(n => records[n.id]?.status !== 'succeeded')) throw new Error('Build incomplete; inspect node errors in build-progress.md');
     signal.throwIfAborted();
-    const artifacts = state.plan!.nodes.map(n => ({ id: n.id, kind: n.kind, path: records[n.id]!.outputs!.file!.path, digest: records[n.id]!.outputs!.file!.digest }));
+    const artifacts: import('./solution-versions.js').DeliveryBundle['artifacts'] = state.plan!.nodes.map(n => ({ id: n.id, kind: n.kind, path: records[n.id]!.outputs!.file!.path, digest: records[n.id]!.outputs!.file!.digest, ...(records[n.id]!.outputs!.file!.posterPath ? { posterPath: records[n.id]!.outputs!.file!.posterPath!, posterDigest: records[n.id]!.outputs!.file!.posterDigest! } : {}) }));
     if (!state.plan!.nodes.some(n => n.kind === 'showcase')) {
       const presentation = await assemblePresentation({ root, taskId: view.id, title: view.title, plan: state.plan!, records, previous: state.presentation, signal });
       const saved = store.view();
