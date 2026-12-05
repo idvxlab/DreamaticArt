@@ -422,3 +422,25 @@ NativeRunSummary.durationMs 可为已观测数值或 null，另带 timingIncompl
 剩余 Pi 重点：editor-agent 的自然语言协调、solution-revision/video-revision/showcase 多阶段规划、solution-model、旧design-pipeline、skill-policy及showcase工具包装。金额预算、全局配额和高级thinking协议仍未完成。本批迁移的是视频编辑规划，不代表所有编辑执行路径或Pi依赖已经移除。
 
 最终完整服务端回归282/282通过；源码与编译产物确认 video-edit 不再引用 agent-session/solution-model，git diff --check通过。Pi 包仍保留在剩余执行路径中，未宣称零依赖。
+
+## 2026-12-05：Researcher 缺失引用被误报为未知来源
+
+针对 project-2026-12-04-797b9b50 的既有诊断实施。原校验将 sourceIds 为空与引用不存在的 ID 合并到同一条件；因此最终报告第2/3/4段无引用，却显示 Unknown evidence source 后编号为空。最近三次拒绝后触发原无进展停止机制。不是传输失败、搜索未执行或 Designer/Builder 失败。
+
+### 修复
+
+- 新增 research-evidence.ts，把段落引用提取与证据校验单独表达。按 findings / design_implications 记录1起始段落位置。
+- 缺少引用输出 Missing evidence citations，统一列出所有缺失段落及各100字符预览；未知编号单独输出 Unknown evidence source、错误编号、可用编号和具体位置。混合错误一次反馈，避免模型修完一处才看到下一处。
+- 反馈要求每个事实段落独立引用真实支持材料，不继承上一段引用、不猜测/复制无关引用、不为过校验删除正文。临时判断可明确归入 assumptions，原创建议可由模型显式放入 design_implications，未支持的事实应进入 limitations 并标未核验。
+- Researcher 提示同步上述契约。新增可选 Markdown design_implications，并在报告独立展示“模型推导，未经外部验证”，不混入用户已确认需求或外部调研事实。该栏使用引用时仍校验编号；任何栏目迁移都不意味着事实已获验证。
+- 应用不会按关键词自动重分类原失败段落，不自动补引用或删段落。搜索与引用门禁、原三次无进展停止逻辑及累计调用均保留。引用ID有效只证明存在于已采集集合，不证明语义支持、工程可行性或事实真实性。
+
+### 验证
+
+新增5项专项：四段实际结构一次指出第2/3/4段、缺失和未知编号同时反馈、显式建议分栏且不变更requirements、模型接收精确反馈后无需重搜即可修正、连续三次坏报告仍停止并保留原文。与Markdown专项合计11项通过；根级check/build通过，前端保留既有chunk大于500kB提示。
+
+真实失败报告仅在内存调用新parseResearchAction：准确报缺失第2/3/4段，未知ID集合为空。重放前后snapshot SHA-256一致，phase仍failed，calls仍10，seq仍52。没有自动重分类、保存修订报告、重新生成/付费调用、重置预算或重启用户后端。修复须后端安全重新加载后用于后续正常回合，不代表旧任务已完成。
+
+原生全套在sandbox内碰到本机监听EPERM，未记作通过；另已请求允许本机监听的完整服务端回归，结果随后补记。代码未修改前端，未运行全套UI测试。
+
+最终完整服务端回归287/287通过；git diff --check通过。真实任务只读重放与专项断言均通过，没有将历史失败状态改成成功。
