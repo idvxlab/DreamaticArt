@@ -161,10 +161,28 @@ function review(text: string, research: string, repairs: string[] = [], issues: 
   return { text, repairs, issues: [...new Set(issues)], unusedReferences };
 }
 
+/** Unwrap one complete report; never select between multiple documents or discard substantive prose. */
+function unwrapResearchReport(output: string): { text: string; repaired: boolean } {
+  const match = /^([^]*?)^ {0,3}(`{3,}|~{3,})(?:md|markdown)?[ \t]*\r?\n([^]*?)^ {0,3}(?:`{3,}|~{3,})[ \t]*(?:\r?\n)?([^]*)$/im.exec(output);
+  if (!match) return { text: output, repaired: false };
+  const [, before, marker, body, after] = match;
+  // Only a short process preamble is disposable. Unknown surrounding text is retained.
+  const preamble = before!.trim();
+  const processOnly = !preamble || /^(?:Now I have sufficient evidence to compile the research report\. Let me assemble it\.|Here is (?:the|your) (?:complete )?research report[.:]?)$/i.test(preamble);
+  if (!processOnly || after!.trim() || /^ {0,3}(?:`{3,}|~{3,})/m.test(body!) || !/^# [^\r\n]+/m.test(body!)) return { text: output, repaired: false };
+  // Require an actual directory, so ordinary fenced code examples are never promoted to reports.
+  if (referenceSections(body!).length !== 1) return { text: output, repaired: false };
+  const endMarker = /^ {0,3}(`{3,}|~{3,})[ \t]*$/gm;
+  const markers = [...output.matchAll(endMarker)];
+  if (!markers.length || markers.at(-1)![1]![0] !== marker![0] || markers.at(-1)![1]!.length < marker!.length) return { text: output, repaired: false };
+  return { text: body!.trim() + '\n', repaired: true };
+}
+
 /** Only deterministic document repairs. Ambiguous ids and missing facts are retained for review. */
 export function reviewResearchCitations(output: string): CitationReview {
-  let text = output;
-  const repairs: string[] = [];
+  const unwrapped = unwrapResearchReport(output);
+  let text = unwrapped.text;
+  const repairs: string[] = unwrapped.repaired ? ['Removed report Markdown fence and process preamble.'] : [];
   const issues: string[] = [];
   const wrapped = /^\s*```(?:md|markdown)?[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/i.exec(text);
   if (wrapped) { text = wrapped[1]!; repairs.push('Removed enclosing Markdown fence.'); }
@@ -192,6 +210,7 @@ export function reviewResearchCitations(output: string): CitationReview {
 }
 
 export function reviewDesignCitations(design: string, research: string): CitationReview {
+  research = unwrapResearchReport(research).text;
   let text = design;
   const repairs: string[] = [], issues: string[] = [];
   const sections = referenceSections(research);

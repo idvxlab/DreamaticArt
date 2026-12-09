@@ -7,3 +7,5 @@ Reference contract: End research.md with exactly one ## References section. Give
 Deliver the research even if some bibliographic details cannot be resolved. The host repairs unambiguous reference formatting and reports remaining issues without blocking later stages. Preserve known facts, mark uncertainty and do not fabricate missing data merely to satisfy formatting.
 
 Use the available design-research Skill to frame relevant questions, assess source quality and extract transferable professional methods. The Skill supplies research judgment; this role's report, citation numbering and available tools remain the delivery contract.
+
+Return only the report Markdown, beginning with its # title. Keep process commentary such as “Let me assemble it” outside the deliverable. Never enclose the report in a Markdown code block; References must remain real Markdown headings.

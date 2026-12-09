@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mediaCommand,inspectVideo,localVideoEdit,videoPoster } from '../dist/video-media.js';
 import { plannedWorks,plannedVideos,validateVideoPlan } from '../dist/design-videos.js';
-import { videoSettings } from '../dist/video-config.js';
+import { videoSettings, videoContext } from '../dist/video-config.js';
 import { generatePlannedVideo } from '../dist/video-generation.js';
 import { generateVideo,videoHash } from '../dist/video-tasks.js';
 import { submitEditorTask,waitEditorTask } from '../dist/editor.js';
@@ -239,4 +239,22 @@ test('missing video model completes image delivery even when Designer emits a vi
  await runDesign({...options,text:'继续完成',resume:true});
  assert.equal(videoCalls,0);assert.equal(designerCalls,1,'saved video plans adapt without another design call');
  assert.equal(plannedVideos(await readFile(join(root,'design.md'),'utf8')).length,0);
+});
+
+test('new video audio defaults require scoped support and respect the off switch', async () => {
+ const supported={...env,DREAMATIC_VIDEO_CAPABILITIES:JSON.stringify({baseUrl:env.DREAMATIC_VIDEO_BASE_URL,model:env.DREAMATIC_VIDEO_MODEL,capabilities:{audio:true}})};
+ assert.equal(videoSettings(env).defaultAudio,false);
+ assert.equal(videoSettings(supported).defaultAudio,true);
+ assert.equal(JSON.parse(videoContext(supported)).defaults.audio,true);
+ assert.equal(videoSettings({...supported,DREAMATIC_VIDEO_DEFAULT_AUDIO:'false'}).defaultAudio,false);
+ assert.equal(videoSettings({...supported,DREAMATIC_VIDEO_MODEL:'other'}).defaultAudio,false);
+ const audible=video().replace('"audio":false','"audio":true');
+ validateVideoPlan(audible,supported);
+ assert.throws(()=>validateVideoPlan(audible,env),/audio/);
+ const {videoRequest}=await import('../dist/video-protocol.js');
+ for(const audio of [true,false]) {
+  const request={content:[{type:'text',text:'Waves with ocean sounds'}],duration:5,generate_audio:audio};
+  assert.equal(videoRequest(request,'fixture','seedance').generate_audio,audio);
+  assert.equal(videoRequest(request,'fixture','newapi-video').metadata.generate_audio,audio);
+ }
 });

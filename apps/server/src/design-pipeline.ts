@@ -632,6 +632,19 @@ export async function runDesign(options: PipelineOptions) {
         result = session.getLastAssistantText() || '';
         if (videoFailure) throw videoFailure;
         if (!question && !pendingImages && session.messages.some(m => m.role === 'assistant' && (m.stopReason === 'error' || m.stopReason === 'aborted'))) throw new Error('Model execution failed; resume to retry this stage');
+        if (stage === 'builder' && !question && !pendingImages) {
+          try { normalizeShowcaseHtml(result); }
+          catch {
+            await atomic(join(root, '.builder-rejected-output.json'), { fingerprint, text: result });
+            await prompt('Your HTML response is incomplete or ambiguously wrapped. Return exactly one complete HTML document, from <!DOCTYPE html> through </html>, including </body>. Reuse all generated assets and the saved exhibition direction. Do not regenerate media or repeat planning. Return HTML only.');
+            signal.throwIfAborted();
+            if (responseTimer.failure) throw new Error(`Model response timeout (${responseTimer.failure}); resume to retry this stage`);
+            result = session.getLastAssistantText() || '';
+            if (videoFailure) throw videoFailure;
+            if (session.messages.some(m => m.role === 'assistant' && (m.stopReason === 'error' || m.stopReason === 'aborted'))) throw new Error('Model execution failed; resume to retry this stage');
+            normalizeShowcaseHtml(result); // One correction attempt only; never publish truncated HTML.
+          }
+        }
       } finally {
         flushProgress(); responseTimer.dispose(); signal.removeEventListener('abort', abort); session.dispose(); options.onSession?.(undefined); await busWrites;
         if (editorUsed) {

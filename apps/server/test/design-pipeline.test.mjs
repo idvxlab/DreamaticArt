@@ -39,6 +39,7 @@ test('Pi SDK completes four stages, reuses a valid run and recovers a changed Ma
  const calls = [];
  let stalledPlanningCalls = 0, persistentStalls = 0;
  let shouldClarify = true;
+ let truncateBuilderOnce = true, builderCorrections = 0;
  let failHtml = false, skipPlan = false, failSolutionOutput = false, imageEdits = 0, imageRequests = 0, brokenReferences = false, failHero = false, heroFailureRequests = 0, onlyMissingOnResume = false;
  const server = createServer(async (req,res) => {
   let body=''; for await(const chunk of req) body += chunk;
@@ -174,6 +175,10 @@ test('Pi SDK completes four stages, reuses a valid run and recovers a changed Ma
     : tool ? toolCall('generate','image_generate',{ids:onlyMissingOnResume?['hero']:['hero','detail']})
     : plan ? toolCall('plan','plan_showcase',{heroId:'hero',works:[{id:'hero',role:'hero',section:'Everyday light',purpose:'Introduce the concept'},{id:'detail',role:'detail',section:'Material logic',purpose:'Explain construction'},...(appended ? [{id:'lantern',role:'detail',section:'Supplement',purpose:'Show the new installation'}] : [])],direction:recompose ? '## Art direction\nA revised exhibition.' : '## Thesis\nA sustainable lamp in everyday use.\n## Art direction\nA warm light field, quiet typography and a dominant full-view hero.\n## Sequence\nHero followed by the complete detail study and concise material rationale.'})
     : {content:failHtml && recompose ? '<!doctype html><html><body>Interrupted output' : result};
+  if (stage === 'builder' && typeof delta.content === 'string') {
+   if (truncateBuilderOnce) { delta.content = delta.content.replace('</html>', ''); truncateBuilderOnce = false; }
+   else if (JSON.stringify(data.messages).includes('Your HTML response is incomplete')) builderCorrections++;
+  }
   res.writeHead(200,{'Content-Type':'text/event-stream'});
   const chunk = {id:'test',object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta:{role:'assistant',...delta},finish_reason:null}]};
   res.write(`data: ${JSON.stringify(chunk)}\n\n`);
@@ -218,6 +223,8 @@ test('Pi SDK completes four stages, reuses a valid run and recovers a changed Ma
  const builderIndex=emitted.findIndex(item=>item.type==='workflow_event' && item.event.type==='agent_started' && item.event.agent==='builder');
  assert.ok(titleIndex>=0 && titleIndex<builderIndex,'final name is published before Builder starts');
  assert.equal(JSON.parse(await readFile(join(root,'runs/project/run-state.json'),'utf8')).status,'completed');
+ assert.equal(builderCorrections,1,'incomplete HTML is corrected once in the same session');
+ assert.ok(!(JSON.parse(await readFile(join(root,'runs/project/.builder-rejected-output.json'),'utf8')).text).includes('</html>'));
  const completionEvents=emitted.filter(item=>item.type==='workflow_event' && item.event.type==='project_completed');
  assert.equal(completionEvents.length,1);assert.equal(completionEvents[0].event.completion.deliverables.filter(item=>item.kind==='image').length,2);
  assert.equal(completionEvents[0].event.completion.unreportedImageCalls,2);

@@ -135,3 +135,20 @@ test('fusion gives conflicting local reference numbers distinct canonical IDs an
   assert.throws(() => bindFusionCitations('Missing [3]', merged.directory), /Missing IEEE reference/);
   assert.throws(() => bindFusionCitations('Swapped [1]\n\n## References\n[1] Wrong source. https://example.org/two', merged.directory), /does not match its canonical source/);
 });
+
+test('process preamble before a fenced report cannot hide its canonical source directory', async () => {
+ const {reviewResearchCitations,reviewDesignCitations}=await import('../dist/design-citations.js');
+ const wrapped='Now I have sufficient evidence to compile the research report. Let me assemble it.\n\n```markdown\n'+research+'```';
+ const clean=reviewResearchCitations(wrapped);
+ assert.equal(clean.text,research);
+ assert.deepEqual(clean.issues,[]);
+ assert.ok(clean.repairs.length);
+ const bound=reviewDesignCitations('# Work\nEvidence [2].',wrapped);
+ assert.deepEqual(bound.issues,[]);
+ assert.match(bound.text,/\[2\] B\. Author/);
+ assert.ok(!bound.text.includes('Let me assemble'));
+ // Substantive surrounding text and multiple candidate reports are never silently discarded.
+ for(const ambiguous of ['Additional evidence [3].\n\n```markdown\n'+research+'```',wrapped+'\n\n```markdown\n'+research+'```']) {
+  assert.ok(reviewResearchCitations(ambiguous).issues.length);
+ }
+});

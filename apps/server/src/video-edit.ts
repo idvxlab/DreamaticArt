@@ -52,7 +52,7 @@ export async function executeVideoEdit(options: {root: string; id: string; bytes
     const duration=edit.duration ?? (source ? Math.round(source.duration) : Number(c.get('DEFAULT_DURATION')));
     const ratio=edit.ratio ?? (source ? 'adaptive' : c.get('DEFAULT_RATIO'));
     const resolution=edit.resolution ?? (source ? (Math.min(source.width,source.height) >= 1080 ? '1080p' : Math.min(source.width,source.height) >= 720 ? '720p' : '480p') : c.get('DEFAULT_RESOLUTION'));
-    const audio=edit.audio ?? source?.audio ?? false;
+    const audio=edit.audio ?? source?.audio ?? c.defaultAudio;
     if (audio && c.capabilities.audio !== true) throw new Error('Preserving sound requires verified audio support. Request muting explicitly to continue.');
     if (duration <= 0 || duration > Number(c.get('MAX_TOTAL_SECONDS'))) throw new Error('Video duration exceeds budget.');
     for (const [key,value] of [['durations',duration],['ratios',ratio],['resolutions',resolution]] as const) {
