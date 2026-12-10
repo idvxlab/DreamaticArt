@@ -16,7 +16,7 @@ test('Preview opens the designed HTML with working interactions, retries failure
   const bundle = await build({ root, configFile: false, logLevel: 'silent', esbuild: { jsx: 'automatic' },
     plugins: [{ name: 'showcase-fixture', resolveId(id) { if (id === entry) return entry; }, load(id) {
       if (id !== entry) return;
-      return `import React from 'react'; import {createRoot} from 'react-dom/client'; import {Showcase} from ${JSON.stringify(canvasPath)};
+      return `import React from 'react'; import {createRoot} from 'react-dom/client'; import {Showcase} from ${JSON.stringify(canvasPath)};import {setCloudAccount} from ${JSON.stringify(fileURLToPath(new URL('../src/cloud-client.ts',import.meta.url)))};window.enableCloud=()=>setCloudAccount(undefined,true);
 function Fixture(){
  const [run,setRun]=React.useState(window.initialRun),[open,setOpen]=React.useState(false),[revision,setRevision]=React.useState(0);
  window.setRun=setRun;
@@ -29,18 +29,19 @@ createRoot(document.getElementById('root')).render(React.createElement(Fixture))
   const js = bundle.output.find((item) => item.type === 'chunk').code;
   const baseRun = { id: 'ux', title: 'Academic homepage', status: 'complete', stages: { build: 'completed' }, notes: [], documents: [], activity: [], agentSessions: [], assetCount: 0 };
   const ux = { ...baseRun, modelUsage: {schemaVersion:1, reasoning:[{model:'reason-fixture',provider:'test'}],generation:[{model:'image-fixture',provider:'test'}]}, presentation: { mode: 'html', entry: 'artifacts/academic/index.html' }, showcasePath: 'runs/ux/final/artifacts/academic/index.html' };
-  let calls = 0, failNext = false, exportCalls = 0, failExport = false, invalidExport = undefined, publishCalls = 0;
+  let calls = 0, failNext = false, exportCalls = 0, publishCalls = 0, cloudAuthor=false,profileUnavailable=false;
   const entries = [];
   let publishProgress, releasePublish, holdPublish = false;
   const receipt = {projectId:'published-ui',previewUrl:'https://www.dreamatic.art/gallery-assets/published-ui/artifacts/index.html',galleryUrl:'https://www.dreamatic.art/#gallery'};
   const server = createServer(async (req, res) => {
     if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(js); return; }
+    if(req.url==='/api/cloud/me'){res.setHeader('Content-Type','application/json');res.statusCode=profileUnavailable?503:200;res.end(JSON.stringify(profileUnavailable?{code:'AUTH_UNAVAILABLE'}:{user:{id:'alice',name:'Authenticated Alice',email:'private@example.com',website:'https://artist.example/',avatarUrl:null}}));return;}
     if (req.url.endsWith('/canvas')) { res.setHeader('Content-Type', 'application/json'); res.end('null'); return; }
     if (req.url === '/api/config') { res.setHeader('Content-Type','application/json'); res.end(JSON.stringify({values:{DREAMATIC_SITE_URL:'https://www.dreamatic.art/'}})); return; }
     if (req.url.endsWith('/publish')) {
       res.setHeader('Content-Type','application/json');
       if(req.method==='GET'){res.end(JSON.stringify({site:'https://www.dreamatic.art',published:publishCalls>0,mayExist:publishCalls>0,inProgress:Boolean(publishProgress),creator:publishCalls?{name:'Test creator',affiliation:'',website:''}:undefined,receipt:publishCalls?receipt:undefined,...(publishProgress?{progress:publishProgress}:{})}));return;}
-      publishCalls++;let body='';for await(const chunk of req)body+=chunk;const input=JSON.parse(body);assert.equal(input.confirmed,true);assert.equal(input.creator.name,'Test creator');assert.equal(input.overwriteConfirmed,publishCalls>1);
+      publishCalls++;let body='';for await(const chunk of req)body+=chunk;const input=JSON.parse(body);assert.equal(input.confirmed,true);assert.equal(input.creator.name,cloudAuthor?'Authenticated Alice':'Test creator');if(cloudAuthor){assert.equal(input.creator.website,'https://artist.example/');assert.equal(JSON.stringify(input).includes('private@example.com'),false);}assert.equal(input.overwriteConfirmed,publishCalls>1);
       if(holdPublish){publishProgress={phase:'uploading',uploadedBytes:50,totalBytes:100};await new Promise(resolve=>{releasePublish=resolve});}
       publishProgress=undefined;res.end(JSON.stringify(receipt));return;
     }
@@ -54,9 +55,6 @@ createRoot(document.getElementById('root')).render(React.createElement(Fixture))
     }
     if (req.url.endsWith('/export')) {
       exportCalls++;
-      if (failExport) { failExport = false; res.statusCode = 400; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({error:'Export temporarily unavailable'})); return; }
-      if (invalidExport === 'html') { invalidExport = undefined; res.setHeader('Content-Type','text/html'); res.end('<!doctype html><title>DreamaticArt</title>'); return; }
-      if (invalidExport === 'truncated') { invalidExport = undefined; res.setHeader('Content-Type','application/zip'); res.end(Buffer.from([0x50,0x4b,0x03,0x04,0,0])); return; }
       res.setHeader('Content-Type', 'application/zip'); res.end(Buffer.from('UEsDBBQAAAAIAK69RV2HWYxAHwAAAB8AAAASAAAAcHJvamVjdC9pbmRleC5odG1ss1FMyU8uqSxIVcgoyc2xs8kwtAsoSi3LTC230QeyAVBLAQIUAxQAAAAIAK69RV2HWYxAHwAAAB8AAAASAAAAAAAAAAAAAACAAQAAAABwcm9qZWN0L2luZGV4Lmh0bWxQSwUGAAAAAAEAAQBAAAAATwAAAAAA','base64')); return;
     }
     if (req.url === '/designed/index.html') { res.setHeader('Content-Type', 'text/html'); res.end('<html><head><link rel="stylesheet" href="style.css"></head><body><h1>Designed academic homepage</h1><button id="language">English</button><p id="greeting">你好</p><script src="app.js"></script></body></html>'); return; }
@@ -79,14 +77,15 @@ createRoot(document.getElementById('root')).render(React.createElement(Fixture))
     await showcase.click();
     const frame = page.frameLocator('iframe');
     await frame.getByRole('heading', { name: 'Designed academic homepage' }).waitFor();
-    assert.match((await page.locator('.preview-model-credit').allTextContents()).join(' '), /reason-fixture/);
-    assert.match((await page.locator('.preview-model-credit').allTextContents()).join(' '), /image-fixture/);
+    assert.equal(await page.locator('.preview-brand-credit').textContent(), 'Design by Dreamatic·Art');
+    assert.doesNotMatch(await page.locator('.showcase-view').textContent(), /reason-fixture|image-fixture|Reasoning models|Generation models/);
     assert.deepEqual(entries, [ux.presentation.entry]);
     assert.equal(await frame.locator('h1').evaluate((node) => getComputedStyle(node).color), 'rgb(10, 20, 30)');
     await frame.locator('#language').click(); assert.equal(await frame.locator('#greeting').textContent(), 'Hello');
     assert.equal(await page.locator('iframe').getAttribute('sandbox'), 'allow-scripts allow-downloads');
     assert.equal(await page.getByRole('combobox', { name: 'Prototype viewport' }).count(), 0);
-    assert.equal(await page.getByRole('link', {name:'Open',exact:true}).getAttribute('href'), `http://127.0.0.1:${server.address().port}/designed/index.html`);
+    for(const name of ['Open','Export','Portfolio PDF']) assert.equal(await page.getByRole(name==='Open'?'link':'button',{name,exact:true}).count(),0);
+    assert.equal(exportCalls,0);
     assert.equal(await page.getByRole('button',{name:'Publish',exact:true}).isDisabled(),true);
     await page.getByText('HTML UX/UI projects cannot currently be published to the official Gallery',{exact:true}).waitFor();
     assert.equal(publishCalls,0);
@@ -131,22 +130,7 @@ createRoot(document.getElementById('root')).render(React.createElement(Fixture))
 
     await page.evaluate(run=>window.setRun(run),ux);
     await page.getByRole('button',{name:'Preview',exact:true}).click();
-    const downloadEvent = page.waitForEvent('download');
-    await page.getByRole('button', {name:'Export',exact:true}).click();
-    const download = await downloadEvent; assert.equal(download.suggestedFilename(), 'ux.zip');
-    assert.equal(exportCalls, 1);
-    assert.equal((await readFile(await download.path())).readUInt32LE(0),0x04034b50);
-    failExport = true; await page.getByRole('button', {name:'Export',exact:true}).click();
-    await page.getByRole('alert').waitFor();
-    assert.equal(await page.getByRole('alert').textContent(), 'Export temporarily unavailable');
-    let invalidDownloads = 0;
-    const onDownload = () => invalidDownloads++;
-    page.on('download', onDownload);
-    invalidExport = 'html'; await page.getByRole('button', {name:'Export',exact:true}).click();
-    await page.getByRole('alert').filter({hasText:'Restart the Dreamatic · Art server'}).waitFor();
-    invalidExport = 'truncated'; await page.getByRole('button', {name:'Export',exact:true}).click();
-    await page.getByRole('alert').filter({hasText:'invalid or incomplete'}).waitFor();
-    assert.equal(invalidDownloads,0); page.off('download',onDownload);
+    assert.equal(exportCalls,0);
     failNext = true; await showcase.click();
     await page.getByRole('alert').waitFor();
     await page.getByRole('button', { name: 'Retry preview' }).click();
@@ -159,12 +143,16 @@ createRoot(document.getElementById('root')).render(React.createElement(Fixture))
     await showcase.click();
     await frame.getByRole('heading', { name: 'Design Gallery' }).waitFor();
     assert.match(await page.locator('iframe').getAttribute('src'), /00-gallery.html$/);
-    assert.match(await page.getByRole('link', {name:'Open',exact:true}).getAttribute('href'), /00-gallery.html$/);
-    const galleryDownload = page.waitForEvent('download');
-    await page.getByRole('button', {name:'Export',exact:true}).click();
-    assert.equal((await galleryDownload).suggestedFilename(), 'poster.zip');
-    assert.equal(exportCalls, 5);
+    for(const name of ['Open','Export','Portfolio PDF']) assert.equal(await page.getByRole(name==='Open'?'link':'button',{name,exact:true}).count(),0);
+    assert.equal(exportCalls,0);
     assert.equal(calls, 5); // Gallery never requests an HTML preview.
+    cloudAuthor=true;profileUnavailable=true;publishCalls=0;holdPublish=false;
+    await page.evaluate(run=>{window.enableCloud();window.setRun(run)},{...baseRun,id:'cloud-project',hasImageDeliverables:true,showcasePath:'runs/cloud-project/artifacts/00-gallery.html',presentation:{mode:'gallery',entry:'artifacts/00-gallery.html'}});
+    await showcase.click();await page.getByRole('button',{name:'Publish',exact:true}).click();
+    const cloudDialog=page.getByRole('dialog',{name:'Publish to Gallery'});await cloudDialog.getByRole('alert').waitFor();assert.equal(await cloudDialog.getByRole('button',{name:'Confirm & Publish',exact:true}).isDisabled(),true);
+    profileUnavailable=false;await cloudDialog.getByRole('button',{name:'Retry',exact:true}).click();await cloudDialog.getByText('Authenticated Alice',{exact:true}).waitFor();await cloudDialog.getByText('private@example.com',{exact:true}).waitFor();assert.equal(await cloudDialog.getByRole('textbox').count(),0);assert.equal(await cloudDialog.getByText('Creator · optional',{exact:true}).count(),0);
+    await cloudDialog.getByRole('checkbox').check();await cloudDialog.getByRole('button',{name:'Confirm & Publish',exact:true}).click();await cloudDialog.getByRole('link',{name:'Open published design'}).waitFor();assert.equal(publishCalls,1);
+
   } finally {
     await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));
   }

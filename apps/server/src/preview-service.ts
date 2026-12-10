@@ -1,5 +1,5 @@
 import { randomBytes, createHash } from "node:crypto";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { HTML_PREVIEW_CSP, HTML_CONTENT_TYPES, physicalRunFile } from "@dreamatic/project-data";
@@ -10,7 +10,7 @@ export class PreviewService {
   #server: Server | undefined;
   #starting: Promise<number> | undefined;
   #grants = new Map<string, PreviewGrant>();
-  constructor(readonly workspaceDir: string) {}
+  constructor(readonly workspaceDir: string, readonly cloud = false) {}
 
   async open(runId: string, requestedEntry?: string): Promise<{ url: string; entries: Array<{ path: string; url: string }> }> {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(runId)) throw new Error("Invalid run id");
@@ -40,16 +40,28 @@ export class PreviewService {
       this.#grants.set(token, { runDir, manifestHash, files, entry });
       while (this.#grants.size > 128) this.#grants.delete(this.#grants.keys().next().value!);
     }
-    const port = await this.#start();
-    return { url: `http://127.0.0.1:${port}/${token}/${entry}`, entries: htmlEntries.filter((path) => files.has(path)).map((path) => ({ path, url: `http://127.0.0.1:${port}/${token}/${path}` })) };
+    const port = this.cloud ? 0 : await this.#start();
+    const base = this.cloud ? "/cloud-preview" : `http://127.0.0.1:${port}`;
+    return { url: `${base}/${token}/${entry}`, entries: htmlEntries.filter((path) => files.has(path)).map((path) => ({ path, url: `${base}/${token}/${path}` })) };
   }
 
   #start(): Promise<number> {
     if (this.#starting) return this.#starting;
-    this.#server = createServer(async (request, response) => {
+    this.#server = createServer((request,response)=>this.serve(request,response));
+    this.#starting = new Promise<number>((resolve, reject) => {
+      this.#server!.once("error", reject);
+      this.#server!.listen(0, "127.0.0.1", () => {
+        const address = this.#server!.address();
+        if (!address || typeof address === "string") { reject(new Error("Preview origin unavailable")); return; }
+        resolve(address.port);
+      });
+    }).catch((error) => { this.#starting = undefined; throw error; });
+    return this.#starting;
+  }
+  async serve(request:IncomingMessage,response:ServerResponse):Promise<void> {
       try {
         if (request.method !== "GET" && request.method !== "HEAD") throw new Error("Read-only preview");
-        const segments = decodeURIComponent(new URL(request.url ?? "/", "http://localhost").pathname.slice(1)).split("/");
+        const segments = decodeURIComponent(new URL(request.url ?? "/", "http://localhost").pathname.replace(this.cloud ? /^\/cloud-preview\// : /^\//, "")).split("/");
         const grant = this.#grants.get(segments.shift()!);
         const path = segments.join("/");
         if (!grant || !grant.files.has(path)) throw new Error("Unknown preview resource");
@@ -60,19 +72,9 @@ export class PreviewService {
         const bytes = await readFile(await physicalRunFile(grant.runDir, path));
         if (createHash("sha256").update(bytes).digest("hex") !== grant.files.get(path)) throw new Error("Output changed after build");
         const document = /\.(?:pdf|docx?|pptx?|xlsx?|txt|md|csv)$/iu.test(path);
-        response.writeHead(200, { ...(document ? { "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(basename(path))}` } : {}), "Content-Type": HTML_CONTENT_TYPES[extname(path)] ?? "application/octet-stream", "Content-Length": bytes.length, "Content-Security-Policy": HTML_PREVIEW_CSP, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" });
+        response.writeHead(200, { ...(document ? { "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(basename(path))}` } : {}), "Content-Type": HTML_CONTENT_TYPES[extname(path)] ?? "application/octet-stream", "Content-Length": bytes.length, "Content-Security-Policy": this.cloud ? "sandbox allow-scripts allow-downloads; " + HTML_PREVIEW_CSP : HTML_PREVIEW_CSP, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" });
         response.end(request.method === "HEAD" ? undefined : bytes);
       } catch { response.writeHead(404); response.end("Preview resource unavailable"); }
-    });
-    this.#starting = new Promise<number>((resolve, reject) => {
-      this.#server!.once("error", reject);
-      this.#server!.listen(0, "127.0.0.1", () => {
-        const address = this.#server!.address();
-        if (!address || typeof address === "string") { reject(new Error("Preview origin unavailable")); return; }
-        resolve(address.port);
-      });
-    }).catch((error) => { this.#starting = undefined; throw error; });
-    return this.#starting;
   }
   async close(): Promise<void> {
     this.#grants.clear();

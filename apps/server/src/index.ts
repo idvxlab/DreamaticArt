@@ -1,10 +1,13 @@
+import { CloudRuntime } from './cloud-runtime.js';
+import { CloudError } from './cloud-store.js';
+import { cloudContext, safeCloudPath } from './cloud-policy.js';
 import { createDesktopUpdateGate } from './update/desktop-gate.mjs';
 import { classifySolutionIntent } from './solution-intent.js';
 import { listSolutionTasks, projectSolutionTasksInProgress, solutionTaskAction, solutionTasksInProgress, stopSolutionTasks, submitSolutionTask } from './solution-tasks.js';
 import { getFinalSolutionId, listSolutionVersions, readSolutionFile, setFinalSolutionId } from './solution-versions.js';
 import { finalizeImageEdit } from './image-edit-output.js';
 import { preflightImageEdit } from './image-edit.js';
-import { submitEditorTask, listEditorTasks, cancelEditorTask, waitEditorTask, editorTasksInProgress, type EditorInput } from './editor.js';
+import { submitEditorTask, listEditorTasks, cancelEditorTask, waitEditorTask, editorTasksInProgress, stopEditorTasks, type EditorInput } from './editor.js';
 import { randomUUID as editorUUID } from 'node:crypto';
 import { imageEditSettings } from './image-edit.js';
 import { uploadProjectMedia } from "./media-upload.js";
@@ -52,7 +55,9 @@ function notifyDesktopPower(busy: boolean): void {
 }
 let registry = new SessionRegistry(repoRoot, workspaceDir, notifyDesktopPower);
 let previews = new PreviewService(workspaceDir);
-await registry.initialize();
+if (process.env.DREAMATIC_MODE !== 'cloud') await registry.initialize();
+const cloud = process.env.DREAMATIC_MODE === 'cloud' ? new CloudRuntime(repoRoot,workspaceDir,configRoot) : undefined;
+if (cloud) await cloud.recover();
 const updateGate = desktop ? createDesktopUpdateGate({
   busy: () => applyingConfiguration || registry.busy || editorTasksInProgress() || solutionTasksInProgress() || publicationInProgress() || portfolioInProgress(),
 }) : undefined;
@@ -92,7 +97,7 @@ function conditionalJson(request: IncomingMessage, response: ServerResponse, val
   response.writeHead(200, { "Content-Type": "application/json; charset=utf-8" }); response.end(body);
 }
 
-async function streamWorkflow(request: IncomingMessage, response: ServerResponse, unsafeRunId: string): Promise<void> {
+async function streamWorkflow(request: IncomingMessage, response: ServerResponse, unsafeRunId: string, workspaceDir: string): Promise<void> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(unsafeRunId)) throw new Error("Invalid run id");
   const runId = unsafeRunId;
   const runDir = join(workspaceDir, "runs", runId);
@@ -168,6 +173,7 @@ async function streamWorkflow(request: IncomingMessage, response: ServerResponse
 }
 
 async function body(request: IncomingMessage): Promise<unknown> {
+  if ('cloudBody' in request) return request.cloudBody;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
@@ -185,7 +191,7 @@ function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function resolveAsset(path: string): string {
+function resolveAsset(path: string, workspaceDir: string): string {
   const candidate = resolve(workspaceDir, path);
   if (candidate !== workspaceDir && !candidate.startsWith(`${workspaceDir}${sep}`)) throw new Error("Invalid asset path");
   return candidate;
@@ -193,6 +199,16 @@ function resolveAsset(path: string): string {
 
 let applyingConfiguration = false;
 async function handleRequest(request: IncomingMessage, response: ServerResponse) {
+  if(cloud) return cloud.handle(request,response,scope=>handleScopedRequest(request,response,scope.registry ? scope : undefined));
+  if(request.url === '/api/cloud/mode') {json(response,200,{cloud:false});return;}
+  return handleScopedRequest(request,response);
+}
+function updateDefaultScope(w:string,r:SessionRegistry,p:PreviewService) {workspaceDir=w;registry=r;previews=p;}
+function defaultScope() {return {workspaceDir,registry,previews};}
+async function handleScopedRequest(request: IncomingMessage, response: ServerResponse, scope?: {workspaceDir:string;registry:SessionRegistry;previews:PreviewService}) {
+  let {workspaceDir: requestWorkspace, registry: requestRegistry, previews: requestPreviews} = scope ?? defaultScope();
+  // These names are request-local: concurrent users never mutate the global workspace.
+  let workspaceDir = requestWorkspace, registry = requestRegistry, previews = requestPreviews;
   const requestAt = performance.now();
   response.once("finish", () => { recordRequest(request.method ?? "GET", (request.url ?? "/").split("?")[0]!, response.statusCode, performance.now() - requestAt); });
   if (desktop) {
@@ -200,7 +216,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     if (request.headers.host !== expectedHost || (request.headers.origin && request.headers.origin !== `http://${expectedHost}`)) {
       json(response, 403, { error: "Untrusted desktop request origin" }); return;
     }
-  } else response.setHeader("Access-Control-Allow-Origin", "http://localhost:5173");
+  } else if (!cloud) response.setHeader("Access-Control-Allow-Origin", "http://localhost:5173");
   response.setHeader("Access-Control-Allow-Headers", "content-type");
   if (request.method === "OPTIONS") {
     response.writeHead(204);
@@ -241,7 +257,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       return;
     }
     if (request.method === "PUT" && url.pathname === "/api/config") {
-      if (registry.busy || solutionTasksInProgress() || publicationInProgress() || portfolioInProgress()) { json(response, 409, { error: "Wait for the current task, export or publication to finish before saving configuration." }); return; }
+      if (cloud?.busy() || registry.busy || editorTasksInProgress() || solutionTasksInProgress() || publicationInProgress() || portfolioInProgress()) { json(response, 409, { error: "Wait for the current task, export or publication to finish before saving configuration.", ...(cloud ? { code: cloud.store.operations().some(op => op.state === 'review') ? 'RECOVERY_REQUIRED' : 'SYSTEM_BUSY' } : {}) }); return; }
       applyingConfiguration = true;
       let replacement: ReturnType<typeof createServer> | undefined;
       const envPath = join(configRoot, ".env");
@@ -253,10 +269,11 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       try {
         previousText = await readFile(envPath, "utf8").catch(error => { if (error.code === "ENOENT") return undefined; throw error; });
         previousMode = await stat(envPath).then(value => value.mode & 0o777).catch(() => 0o600);
+        const beforeCloudConfig=cloud ? cloud.publicConfig(await readRuntimeConfig(configRoot)) : undefined;
         const saved = await saveRuntimeConfig(configRoot, record(await body(request)));
         savedConfiguration = true;
         const nextWorkspace = resolve(configRoot, process.env.DREAMATIC_WORKSPACE?.trim() || "workspace");
-        const workspaceChanged = nextWorkspace !== workspaceDir;
+        const workspaceChanged = !cloud && nextWorkspace !== workspaceDir;
         const previousAddress = server.address();
         const previousPort = typeof previousAddress === "object" && previousAddress ? previousAddress.port : port;
         const configuredPort = Number(process.env.PORT ?? 4310);
@@ -281,9 +298,11 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
           const previousServer = server; server = replacement; replacement = undefined;
           response.once("finish", () => { previousServer.close(); previousServer.closeIdleConnections(); setTimeout(() => previousServer.closeAllConnections(), 1000).unref(); });
         }
+        if(!cloud) updateDefaultScope(workspaceDir,registry,previews);
         applied = true;
         notifyDesktopPower(registry.busy);
-        json(response, 200, { ...saved, applied: { workspaceChanged, portChanged: nextPort !== previousPort, port: nextPort } });
+        if(cloud) { const ctx=cloudContext.getStore(); const after=cloud.publicConfig(saved); cloud.store.audit(ctx!.user.id,'config','system',{values:beforeCloudConfig!.values,secrets:beforeCloudConfig!.secretConfigured},{values:after.values,secrets:after.secretConfigured},'Administrator configuration update'); }
+        json(response, 200, { ...(cloud ? cloud.publicConfig(saved) : saved), applied: { workspaceChanged, portChanged: nextPort !== previousPort, port: nextPort } });
       } catch (error) {
         if (savedConfiguration && !applied) {
           if (previousText === undefined) await rm(envPath, { force: true });
@@ -305,6 +324,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     }
     if (request.method === "POST" && url.pathname === "/api/sessions") {
       const input = record(await body(request));
+      if(cloud && typeof input.projectId==='string') { if(!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(input.projectId))throw new CloudError(404,'NOT_FOUND'); await safeCloudPath(workspaceDir,join(workspaceDir,'runs',input.projectId)); if(!(await runInventory(workspaceDir,{runId:input.projectId}))[0])throw new CloudError(404,'NOT_FOUND'); }
+      if (cloud && typeof input.projectId !== 'string' && cloudContext.getStore()!.store.user(cloudContext.getStore()!.user.id).quota_available < 1) throw new CloudError(409, 'QUOTA_EXHAUSTED');
       const projectId = typeof input.projectId === "string" ? input.projectId : newProjectId();
       const session = await registry.create(typeof input.title === "string" ? input.title : undefined, projectId);
       const project = typeof input.projectId === "string"
@@ -336,11 +357,12 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       const sessionId = decodeURIComponent(promptMatch[1]);
       const session = registry.view(sessionId);
       if (session.projectId !== projectId || session.running) { json(response, 409, { error: "Session mismatch or already running" }); return; }
-      response.writeHead(200, { "Content-Type": "application/x-ndjson", "Cache-Control": "no-cache" });
+      if(cloud){response.setHeader("Content-Type","application/x-ndjson");response.setHeader("Cache-Control","no-store");}
+      else response.writeHead(200, { "Content-Type": "application/x-ndjson", "Cache-Control": "no-cache" });
       const writer = streamWriter(response);
       try { await registry.execute(sessionId, projectId, input.text, event => writer.send(JSON.stringify(event) + "\n"), images); }
-      catch (error) { writer.send(JSON.stringify({ type: "error", message: String(error) }) + "\n"); }
-      finally { writer.end(); }
+      catch (error) { if(cloud && error instanceof CloudError && !response.headersSent)throw error; writer.send(JSON.stringify({ type: "error", message: cloud ? "Generation could not finish. Check your allowance and contact an administrator if the operation is awaiting review." : String(error) }) + "\n"); }
+      finally { if(!cloud || response.headersSent)writer.end(); }
       return;
     }
     const abortMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/abort$/);
@@ -371,7 +393,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       return;
     }
     if (request.method === "POST" && publishMatch?.[1]) {
-      json(response, 201, await publishProject(workspaceDir, decodeURIComponent(publishMatch[1]), await body(request), process.env.DREAMATIC_SITE_URL ?? DEFAULT_SITE_URL, { ...process.env }));
+      json(response, 201, await publishProject(workspaceDir, decodeURIComponent(publishMatch[1]), await body(request), process.env.DREAMATIC_SITE_URL ?? DEFAULT_SITE_URL, { ...process.env }, cloud ? { user: cloudContext.getStore()!.user, cookie: request.headers.cookie ?? '' } : undefined));
       return;
     }
     const portfolioMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/portfolio$/);
@@ -394,7 +416,9 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     const previewMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/preview$/);
     if (request.method === "POST" && previewMatch?.[1]) {
       const input = await body(request);
-      json(response, 200, await previews.open(decodeURIComponent(previewMatch[1]), input && typeof input === "object" && "entry" in input && typeof input.entry === "string" ? input.entry : undefined));
+      const preview=await previews.open(decodeURIComponent(previewMatch[1]), input && typeof input === "object" && "entry" in input && typeof input.entry === "string" ? input.entry : undefined);
+      cloud?.issuePreview(request,response,preview.url);
+      json(response, 200, preview);
       return;
     }
     if (request.method === "PATCH" && runMatch?.[1]) {
@@ -451,7 +475,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
           ...(video ? { 'Accept-Ranges': 'bytes' } : {}),
           ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${file.bytes.length}` } : {}),
           'X-Content-Type-Options': 'nosniff',
-          'Content-Security-Policy': "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'",
+          'Content-Security-Policy': "sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'",
           'Referrer-Policy': 'no-referrer',
         });
         response.end(bytes);
@@ -459,7 +483,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       return;
     }
     if (request.method === 'POST' && /^\/api\/runs\/[^/]+\/solution-intent$/.test(url.pathname)) {
-      json(response, 200, await classifySolutionIntent(record(await body(request))));
+      const input=record(await body(request));
+      json(response, 200, cloud ? {candidates:input.candidates} : await classifySolutionIntent(input));
       return;
     }
     const solutionTaskMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/solution-tasks(?:\/([^/]+)\/(cancel|retry))?$/);
@@ -515,11 +540,11 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     if (request.method === 'POST' && mediaEditMatch?.[1]) {
       const input = record(await body(request));
       const controller = new AbortController();
-      const cancel = () => controller.abort();
+      const cancel = () => {if(!cloud)controller.abort();};
       response.once('close', cancel);
       try {
         const runId = decodeURIComponent(mediaEditMatch[1]);
-        const task = await submitEditorTask(workspaceDir, runId, { id: editorUUID(), source: 'natural-language', inputIds: [input.id as string], prompt: input.prompt as string, sizeOptions: record(input.sizeOptions ?? {}) });
+        const task = await submitEditorTask(workspaceDir, runId, { id: cloud ? String(request.headers['idempotency-key'] ?? '') : editorUUID(), source: 'natural-language', inputIds: [input.id as string], prompt: input.prompt as string, sizeOptions: record(input.sizeOptions ?? {}) });
         const abort = () => { void cancelEditorTask(workspaceDir, runId, task.id).catch(() => {}); };
         controller.signal.addEventListener('abort', abort, { once: true });
         if (controller.signal.aborted) abort();
@@ -578,7 +603,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     }
     const workflowStreamMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/workflow\/stream$/);
     if (request.method === "GET" && workflowStreamMatch?.[1]) {
-      await streamWorkflow(request, response, decodeURIComponent(workflowStreamMatch[1]));
+      await streamWorkflow(request, response, decodeURIComponent(workflowStreamMatch[1]), workspaceDir);
       return;
     }
     const canvasMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/canvas$/);
@@ -592,7 +617,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     }
     if (request.method === "GET" && url.pathname.startsWith("/assets/")) {
       const assetPath = decodeURIComponent(url.pathname.slice("/assets/".length));
-      const path = resolveAsset(assetPath);
+      const path = resolveAsset(assetPath, workspaceDir);
       if (/^runs[/\\][^/\\]+[/\\]solution-(?:tasks|versions)(?:[/\\]|$)/u.test(path.slice(workspaceDir.length + 1))) {
         json(response, 404, { error: 'Asset not found' });
         return;
@@ -600,7 +625,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       const page = assetPath.match(/^runs\/([^/]+)\/(?:final\/)?(artifacts\/.+\.html)$/u);
       if (page) {
         const preview = await previews.open(page[1]!, page[2]!).catch(() => undefined);
-        if (preview) { response.writeHead(302, { Location: preview.url }); response.end(); return; }
+        if (preview) { cloud?.issuePreview(request,response,preview.url); response.writeHead(302, { Location: preview.url }); response.end(); return; }
       }
       const info = await stat(path);
       const video = /\.(mp4|webm|mov)$/i.test(path);
@@ -632,7 +657,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     response.end(content);
   } catch (error) {
     if (response.headersSent) { response.destroy(); return; }
-    json(response, 400, { error: error instanceof Error ? error.message : String(error) });
+    json(response, error instanceof CloudError ? error.status : cloud ? 404 : 400, cloud ? {code:error instanceof CloudError ? error.code : 'NOT_FOUND',error:error instanceof CloudError ? error.code : 'Resource unavailable'} : { error: error instanceof Error ? error.message : String(error) });
   }
 }
 let server = createServer(handleRequest);
@@ -644,7 +669,7 @@ server.once("error", async (error: NodeJS.ErrnoException) => {
   process.exit(1);
 });
 
-server.listen(port, desktop ? "127.0.0.1" : undefined, () => {
+server.listen(port, desktop ? "127.0.0.1" : process.env.HOST, () => {
   const address = server.address();
   const actualPort = typeof address === "object" && address ? address.port : port;
   if (desktop && process.send) process.send({ type: "dreamatic-ready", port: actualPort });
@@ -657,8 +682,9 @@ async function shutdown(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   updateGate?.dispose();
-  await Promise.allSettled([registry.dispose(), stopSolutionTasks()]);
+  await Promise.allSettled([registry.dispose(), stopSolutionTasks(), stopEditorTasks()]);
   await previews.close();
+  await cloud?.close();
   server.close();
   server.closeAllConnections();
   if (desktop && process.connected) process.disconnect();

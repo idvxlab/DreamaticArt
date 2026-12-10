@@ -1,3 +1,4 @@
+import { beginGeneration, settleGeneration, cloudContext, failedGenerationState } from './cloud-policy.js';
 import { runDesign, atomic } from './design-pipeline.js';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -61,13 +62,24 @@ export class SessionRegistry {
   readonly #sessions = new Map<string, SessionView>();
   readonly #repoRoot: string;
   readonly #workspaceDir: string;
-  readonly #running = new Map<string, { controller: AbortController; session?: AgentSession }>();
+  readonly #running = new Map<string, { controller: AbortController; session?: AgentSession; done: Promise<void> }>();
+  #disposing = false;
   get busy(): boolean { return this.#running.size > 0; }
   async execute(id: string, projectId: string, text: string, emit: (event: unknown) => void, images: Array<{ data: string; mimeType: string }> = []): Promise<void> {
     const view = this.#sessions.get(id);
     if (!view || view.projectId !== projectId) throw new Error('Session does not belong to this project');
     if (this.#running.has(id) || [...this.#running.keys()].some(key => this.#sessions.get(key)?.projectId === projectId)) throw new Error('Project is already running');
-    const active: { controller: AbortController; session?: AgentSession } = { controller: new AbortController() };
+    const ctx=cloudContext.getStore();
+    const pending=ctx?.store.operations(ctx.user.id).find(op=>op.kind==='session' && op.project===projectId && op.state==='waiting');
+    const receipted=ctx?.store.receiptedOperation(ctx.user.id,ctx.key);
+    const resource=receipted?.kind==='session' && receipted.project===projectId && receipted.resource.startsWith(id+':') ? receipted.resource : pending?.resource ?? `${id}:${ctx?.key ?? ''}`;
+    const ticket = beginGeneration('session', projectId, resource, {text,images}, Boolean(pending));
+    if (ticket?.replay) { emit({type:'snapshot',session:this.view(id)}); return; }
+    if(ctx && ticket)ctx.parentOperation=ticket.operation.id;
+    let finish!:()=>void;
+    const done=new Promise<void>(resolve=>{finish=resolve;});
+    let resultCommitted=false;
+    const active: { controller: AbortController; session?: AgentSession; done:Promise<void> } = { controller: new AbortController(), done };
     this.#running.set(id, active); this.onBusyChanged?.(this.busy); view.running = true; delete view.pendingClarification;
     view.messages.push({ role: 'user', content: text, timestamp: Date.now() });
     try {
@@ -76,10 +88,16 @@ export class SessionRegistry {
         onSession: session => { if (session) active.session = session; else delete active.session; },
         onQuestion: request => { view.pendingClarification = request; }
       });
-    } finally {
+      const state = await readFile(join(this.#workspaceDir,'runs',projectId,'run-state.json'),'utf8').then(JSON.parse);
+      resultCommitted=state.status==='completed';
+      if(ticket && state.status==='completed')await mkdir(join(this.#workspaceDir,'.cloud-completions'),{recursive:true,mode:0o700});
+      if(ticket && state.status==='completed')await atomic(join(this.#workspaceDir,'.cloud-completions',ticket.operation.id+'.json'),{operation:ticket.operation.id,projectId,status:'succeeded'});
+      settleGeneration(ticket, view.pendingClarification || ['waiting_for_user','waiting_for_images'].includes(state.status) ? 'waiting' : state.status === 'completed' ? 'succeeded' : 'failed');
+    } catch (error) { settleGeneration(ticket,resultCommitted || this.#disposing ? 'review' : failedGenerationState(error)); throw error; } finally {
+      if(ctx)delete ctx.parentOperation;
       this.#running.delete(id); this.onBusyChanged?.(this.busy); view.running = false;
-      await atomic(join(this.#workspaceDir, 'sessions/registry.json'), [...this.#sessions.values()]);
-      emit({ type: 'snapshot', session: this.view(id) });
+      try { await atomic(join(this.#workspaceDir, 'sessions/registry.json'), [...this.#sessions.values()]);
+        emit({ type: 'snapshot', session: this.view(id) }); } finally { finish(); }
     }
   }
   constructor(repoRoot: string, workspaceDir: string, private readonly onBusyChanged?: (busy: boolean) => void) { this.#repoRoot = repoRoot; this.#workspaceDir = workspaceDir; }
@@ -125,7 +143,7 @@ export class SessionRegistry {
     if (!session) throw new Error(`Unknown session: ${id}`);
     return { ...session, messages: includeMessages ? session.messages : [] };
   }
-  async abort(id: string): Promise<{ id: string; interrupted: boolean }> { this.view(id); const active = this.#running.get(id); active?.controller.abort(); await active?.session?.abort(); return { id, interrupted: Boolean(active) }; }
+  async abort(id: string): Promise<{ id: string; interrupted: boolean }> { const view=this.view(id); const ctx=cloudContext.getStore(); if(ctx && !this.#running.has(id)){const waiting=ctx.store.operations(ctx.user.id).find(op=>op.kind==='session' && op.project===view.projectId && op.state==='waiting');if(waiting)ctx.store.settle(waiting.id,'failed',ctx.user.id,'User cancelled waiting operation');} const active = this.#running.get(id); active?.controller.abort(); await active?.session?.abort(); return { id, interrupted: Boolean(active) }; }
   async reloadConfiguration(): Promise<void> { /* Configuration is consumed by application services directly. */ }
-  async dispose(): Promise<void> { for (const id of this.#running.keys()) await this.abort(id); this.#sessions.clear(); }
+  async dispose(): Promise<void> { this.#disposing=true; const running=[...this.#running.values()];for (const id of this.#running.keys()) await this.abort(id);await Promise.allSettled(running.map(task=>task.done)); this.#sessions.clear(); }
 }

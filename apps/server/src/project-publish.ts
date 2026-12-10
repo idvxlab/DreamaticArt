@@ -1,3 +1,4 @@
+import type { CloudUser } from './cloud-store.js';
 import type { ModelUsage } from "@dreamatic/project-data";
 import { randomBytes, randomUUID } from "node:crypto";
 import { openAsBlob } from "node:fs";
@@ -10,7 +11,7 @@ import { getFinalSolutionId } from "./solution-versions.js";
 export interface Creator { name: string; affiliation: string; website: string }
 export const DEFAULT_SITE_URL = "https://www.dreamatic.art/";
 export const PUBLISH_MAX_BYTES = 128 * 1024 * 1024;
-export function normalizeCreator(input: unknown): Creator {
+export function normalizeCreator(input: unknown, websiteMax = 500): Creator {
   if (!input || typeof input !== "object" || Array.isArray(input)) input = {};
   const record = input as Record<string, unknown>;
   const field = (key: string, limit: number) => {
@@ -19,7 +20,7 @@ export function normalizeCreator(input: unknown): Creator {
     if (value.length > limit) throw new Error(`Creator ${key} is too long`);
     return value;
   };
-  const creator = { name: field("name", 80), affiliation: field("affiliation", 160), website: field("website", 500) };
+  const creator = { name: field("name", 80), affiliation: field("affiliation", 160), website: field("website", websiteMax) };
   if (creator.website) {
     const url = new URL(creator.website);
     if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) throw new Error("Creator website must be an HTTP(S) URL without credentials");
@@ -80,10 +81,13 @@ export async function publicationStatus(workspaceDir: string, runId: string, sit
   const progress = active.get(path);
   return { site: endpoint.origin, published: Boolean(saved?.receipt), mayExist: Boolean(saved && (saved.receipt || saved.deliveryAttempted !== false)), creator: saved?.creator, receipt: saved?.receipt, versionId: saved?.versionId ?? null, publishedAt: saved?.publishedAt, inProgress: Boolean(progress && !["completed", "failed"].includes(progress.phase)), ...(progress ? { progress } : {}) };
 }
-export async function publishProject(workspaceDir: string, runId: string, input: unknown, site: string, modelConfig: NodeJS.ProcessEnv = process.env): Promise<PublicationReceipt> {
+export async function publishProject(workspaceDir: string, runId: string, input: unknown, site: string, modelConfig: NodeJS.ProcessEnv = process.env, identity?: { user: CloudUser & { website?: string }; cookie: string }): Promise<PublicationReceipt> {
   const args = input && typeof input === "object" ? input as Record<string, unknown> : {};
   if (args.confirmed !== true) throw new Error("Confirm public publication before uploading");
-  const endpoint = publicationEndpoint(site), path = await publicationFile(workspaceDir, runId);
+  if (modelConfig.DREAMATIC_MODE === 'cloud' && !identity) throw new Error('Cloud publication requires a signed-in user');
+  const endpoint = publicationEndpoint(site);
+  if (identity && (endpoint.origin !== new URL(modelConfig.DREAMATIC_PUBLIC_ORIGIN ?? '').origin || !modelConfig.DREAMATIC_AUTH_SERVICE_TOKEN || !identity.cookie)) throw new Error('Authenticated cloud publication must use the trusted cloud site');
+  const path = await publicationFile(workspaceDir, runId);
   const previousProgress = active.get(path);
   if (previousProgress && !["completed", "failed"].includes(previousProgress.phase)) throw new Error("This project is already being published; wait for completion");
   const progress: PublishProgress = { phase: "packaging", uploadedBytes: 0, totalBytes: 0 };
@@ -104,7 +108,7 @@ export async function publishProject(workspaceDir: string, runId: string, input:
     const saved = await records(path);
     const previous = saved[endpoint.origin];
     if (previous && (previous.receipt || previous.deliveryAttempted !== false) && args.overwriteConfirmed !== true) throw new Error("This project may already be published. Reopen Publish and confirm replacement.");
-    const creator = normalizeCreator(args.creator);
+    const creator = normalizeCreator(identity ? { name: identity.user.name, affiliation: '', website: identity.user.website ?? '' } : args.creator, identity ? 2048 : 500);
     // Allocate independently of user input, names, locations, clocks and run ids.
     // Persist this cryptographic UUID so legitimate replacements keep their identity.
     const publicationId = previous?.publicationId ?? randomUUID();
@@ -131,7 +135,7 @@ export async function publishProject(workspaceDir: string, runId: string, input:
       if (progress.phase === "uploading") progress.phase = "deploying";
     }
     uploadStream = Readable.from(upload());
-    const init = { method: "POST", redirect: "error", headers: { "Content-Type": "application/zip", "Content-Length": String(size), "X-Dreamatic-Publish-Token": current.updateToken }, body: Readable.toWeb(uploadStream) as unknown as ReadableStream<Uint8Array>, duplex: "half", signal: AbortSignal.timeout(300_000) } as RequestInit & { duplex: "half" };
+    const init = { method: "POST", redirect: "error", headers: { "Content-Type": "application/zip", "Content-Length": String(size), "X-Dreamatic-Publish-Token": current.updateToken, ...(identity ? { "X-Art-Service-Token": modelConfig.DREAMATIC_AUTH_SERVICE_TOKEN!, Cookie: identity.cookie } : {}) }, body: Readable.toWeb(uploadStream) as unknown as ReadableStream<Uint8Array>, duplex: "half", signal: AbortSignal.timeout(300_000) } as RequestInit & { duplex: "half" };
     current.deliveryAttempted = true;
     await saveRecords(path, saved);
     const response = await fetch(endpoint, init);

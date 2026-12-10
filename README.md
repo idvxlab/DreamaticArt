@@ -61,6 +61,7 @@ For Electron, use `npm run desktop` on Apple Silicon macOS or `npm run desktop:w
 
 ## Documentation
 
+- [Cloud login, administration, allowances, and deployment](docs/CLOUD-DEPLOYMENT.md)
 - [Design pipeline, configuration, and recovery](apps/server/DESIGN-PIPELINE.md)
 - [Design Skill policy and diagnostics](docs/SKILL-POLICY.md)
 - [Frontend design system](docs/FRONTEND-DESIGN-SYSTEM.md)

@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react()],
+  base: process.env.DREAMATIC_WEB_BASE || "/",
   build: {
     // Keep application bundles separate from DreamaticArt's /assets/* design-output API.
     assetsDir: "ui",

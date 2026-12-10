@@ -23,7 +23,9 @@ interface AgentPanelProps {
   pendingAgentStatus?: string;
   clarification?: ClarificationRequest;
   onSend: (text: string, images: PendingImage[]) => void;
+  canSubmit?: () => boolean;
   onStop: () => void;
+  onPreviewProject?: () => void;
   onAnswerClarification: (answers: Record<string, string>) => void;
   onDismissClarification: () => void;
 }
@@ -60,7 +62,7 @@ function WorkflowDetails({ event }: { event: WorkflowEvent }) {
   </div>;
 }
 
-function WorkflowNode({ event, nested = false }: { event: WorkflowEvent; nested?: boolean }) {
+function WorkflowNode({ event, nested = false, onPreviewProject }: { event: WorkflowEvent; nested?: boolean; onPreviewProject?: () => void }) {
   const { t } = useI18n();
   const at = timeLabel(event.at);
   const [agentOpen, setAgentOpen] = useState(event.status === "running");
@@ -84,9 +86,9 @@ function WorkflowNode({ event, nested = false }: { event: WorkflowEvent; nested?
           if (line.startsWith('  Request ID: ')) return `  ${t('Request ID')}: ${line.slice(14)}`;
           return t(line).replace(/(\d+) attempt\(s\)/g, (_match, count: string) => t('{count} attempt(s)').replace('{count}', count));
         }).join('\n') : event.detail}</p>}
-        {entry && runId ? <div className="workflow-file-links">
-          <a href={assetUrl(entry)} target="_blank" rel="noreferrer">{t("View project")}<ExternalLink size={10} /></a>
-          <a href={`/api/runs/${encodeURIComponent(runId)}/export`}>{t("Download project")}</a>
+        {entry && runId ? <div className="workflow-completion-actions">
+          <button type="button" disabled={!onPreviewProject} onClick={onPreviewProject}>{t("View project")}</button>
+          <button type="button" className="completion-preview-icon" disabled={!onPreviewProject} onClick={onPreviewProject} aria-label={t("Preview")} title={t("Preview")}><ExternalLink size={16} aria-hidden="true" /></button>
         </div> : <ArtifactLinks paths={event.artifactRefs} />}
       </div>
     </div>;
@@ -104,7 +106,7 @@ function WorkflowNode({ event, nested = false }: { event: WorkflowEvent; nested?
           <h4>{event.status === "running" && <LoaderCircle className="spin" size={11} />} {t(event.status === "waiting" ? (event.waitReason === "images" ? "Waiting for image retry" : "Waiting for your answers") : "Current progress")}</h4>
           <p>{t(event.output || "Working…")}</p>
         </section>}
-        {event.children?.length ? <div className="workflow-stream nested-stream">{event.children.map((child) => <WorkflowNode event={child} nested key={child.id} />)}</div> : null}
+        {event.children?.length ? <div className="workflow-stream nested-stream">{event.children.map((child) => <WorkflowNode event={child} nested key={child.id} onPreviewProject={onPreviewProject} />)}</div> : null}
         {event.output && !["running", "waiting"].includes(event.status) && <details className="workflow-agent-output"><summary>{t("Agent output")}</summary><section><h4>{t("Agent output")}</h4><p>{event.output}</p></section></details>}
       </div>
     </details>
@@ -148,7 +150,7 @@ function ClarificationCard({ request, disabled, onSubmit, onDismiss }: { request
   </section>;
 }
 
-export function AgentPanel({ canResume = false, disabled = false, connected = false, timeline, workflow = [], streamingText, running, stopping, pendingAgentStatus, clarification, onSend, onStop, onAnswerClarification, onDismissClarification }: AgentPanelProps) {
+export function AgentPanel({ canSubmit, canResume = false, disabled = false, connected = false, timeline, workflow = [], streamingText, running, stopping, pendingAgentStatus, clarification, onSend, onStop, onAnswerClarification, onDismissClarification, onPreviewProject }: AgentPanelProps) {
   const { t } = useI18n();
   const [text, setText] = useState("");
   const [images, setImages] = useState<PendingImage[]>([]);
@@ -196,6 +198,7 @@ export function AgentPanel({ canResume = false, disabled = false, connected = fa
 
   function submit() {
     if ((!text.trim() && images.length === 0) || running || stopping || disabled) return;
+    if (canSubmit && !canSubmit()) return;
     onSend(text.trim() || "请分析这些上传资料，并开始设计。", images);
     setText("");
     setImages([]);
@@ -228,7 +231,7 @@ export function AgentPanel({ canResume = false, disabled = false, connected = fa
           </div>
         ) : (
           <div>
-            {workflow.length > 0 ? <div className="workflow-stream">{workflow.map((event) => <WorkflowNode event={event} key={event.id} />)}{pendingAgentStatus && <div className="workflow-node workflow-thinking-node running"><span className="workflow-dot"><LoaderCircle className="spin" size={13} /></span><div className="workflow-thinking-card"><strong>{t(pendingAgentStatus)}</strong><small>{t("Orchestrator · working")}</small><i><span /><span /><span /></i></div></div>}</div> : <div className="timeline">{timeline.map((item) => {
+            {workflow.length > 0 ? <div className="workflow-stream">{workflow.map((event) => <WorkflowNode event={event} key={event.id} onPreviewProject={onPreviewProject} />)}{pendingAgentStatus && <div className="workflow-node workflow-thinking-node running"><span className="workflow-dot"><LoaderCircle className="spin" size={13} /></span><div className="workflow-thinking-card"><strong>{t(pendingAgentStatus)}</strong><small>{t("Orchestrator · working")}</small><i><span /><span /><span /></i></div></div>}</div> : <div className="timeline">{timeline.map((item) => {
               const expandable = Boolean(item.detail || item.artifactRefs?.length);
               const heading = <span className="timeline-label"><strong>{t(item.label)}{item.retryCount && item.retryCount > 1 ? ` · ${item.retryCount} attempts` : ""}</strong>{item.stage && <span className="stage-pill">{item.stage}</span>}</span>;
               return <div className={`timeline-item ${item.kind}${item.active ? " running" : ""}`} key={item.id}>

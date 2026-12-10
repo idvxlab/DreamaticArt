@@ -13,9 +13,14 @@ test('dedicated image transport waits for configured headers and preserves paylo
 });
 test('total deadline and explicit cancellation are distinct, bounded and release connections',async t=>{
  const url=await server(t,()=>{});
- await assert.rejects(requestImage({...base,url,timeoutMs:40,signal:new AbortController().signal}),error=>error.failure?.code==='IMAGE_TOTAL_TIMEOUT');
+ await assert.rejects(requestImage({...base,url,timeoutMs:40,signal:new AbortController().signal}),error=>error.failure?.code==='IMAGE_TOTAL_TIMEOUT' && error.failure.timeoutMs===40 && error.failure.elapsedMs>=30);
  const controller=new AbortController();setTimeout(()=>controller.abort(),25);
  await assert.rejects(requestImage({...base,url,signal:controller.signal}),error=>error.name==='AbortError');
+});
+test('increasing the configured total deadline allows a slow successful image without retries',async t=>{
+ let calls=0;const url=await server(t,(_req,res)=>{calls++;setTimeout(()=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({data:[{b64_json:Buffer.from('image').toString('base64')}]}))},100)});
+ await assert.rejects(requestImage({...base,url,timeoutMs:30,signal:new AbortController().signal}),error=>error.failure?.code==='IMAGE_TOTAL_TIMEOUT');
+ const result=await requestImage({...base,url,timeoutMs:1000,signal:new AbortController().signal});assert.equal(result.bytes.toString(),'image');assert.equal(calls,2);
 });
 test('download shares the total deadline and never receives generation credentials',async t=>{
  let url;

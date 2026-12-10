@@ -1,11 +1,13 @@
+import { LocalWorkspaceActions } from './components/LocalWorkspaceActions';
+import { assertCloudAllowance, cloudEnabled } from './cloud-client';
 import { UpdateNotice } from './components/Updates';
 import { versionFiles } from './version-files';
 import { PROJECT_CATEGORIES, projectClassification } from '@dreamatic/project-data/project-classification';
 import { usePublication } from "./publication-state";
-import { useI18n, LanguageToggle } from "./i18n";
-import { Upload, Grid2X2, PanelLeftClose, PanelLeftOpen, PanelLeft, RefreshCw, Layers3, Images } from "lucide-react";
+import { useI18n } from "./i18n";
+import { Upload, PanelLeftClose, PanelLeftOpen, PanelLeft, RefreshCw, Layers3, Images } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { abortSession, createSession, deleteRun, getHealth, getRuntimeConfig, openProjectAssets, getWorkflow, getRun, listRunAssets, listAssets, listRuns, listSessions, renameRun, saveRuntimeConfig, streamPrompt, streamWorkflow, type HealthView, type PromptEvent, type RuntimeConfig } from "./api";
+import { abortSession, createSession, deleteRun, getHealth, getRuntimeConfig, getWorkflow, getRun, listRunAssets, listAssets, listRuns, listSessions, renameRun, saveRuntimeConfig, streamPrompt, streamWorkflow, type HealthView, type PromptEvent, type RuntimeConfig } from "./api";
 import { AgentPanel, type PendingImage } from "./components/AgentPanel";
 import { getFinalSolution, listSolutionVersions, selectFinalSolution, type SolutionVersion } from './api';
 import { SolutionVersions } from './components/SolutionVersions';
@@ -105,7 +107,6 @@ export function App() {
       if (toolPanel.viewportWidth <= 900) setToolOpen(false);
     }
   }
-  const [openingAssets, setOpeningAssets] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [runtimeConfig, setRuntimeConfig] = useState<RuntimeConfig>();
   const [notice, setNotice] = useState<string>();
@@ -404,6 +405,7 @@ export function App() {
   }
 
   async function openSettings() {
+    if(cloudEnabled){setNotice(t("Cloud settings are managed in Administration"));return;}
     try {
       setRuntimeConfig(await getRuntimeConfig());
       setNavigationOpen(false);
@@ -411,14 +413,6 @@ export function App() {
     } catch (error) {
       setConnectionError(error instanceof Error ? error.message : String(error));
     }
-  }
-
-  async function openAssetsFolder() {
-    if (!activeRunId || openingAssets) return;
-    setOpeningAssets(true);
-    try { await openProjectAssets(activeRunId); }
-    catch (error) { setNotice(error instanceof Error ? error.message : "Could not open project folder"); window.setTimeout(() => setNotice(undefined), 5000); }
-    finally { setOpeningAssets(false); }
   }
 
   async function saveSettings(config: RuntimeConfig & { textApiKey?: string; searchApiKey?: string; imageApiKey?: string }) {
@@ -501,8 +495,12 @@ export function App() {
     }
   }
 
+  function canSubmitInstruction() {
+    try { assertCloudAllowance(['waiting_for_user', 'waiting_for_images'].includes(activeRun?.status ?? '')); return true; } catch { return false; }
+  }
   async function send(text: string, images: PendingImage[], presentation?: { userText?: string; waitingLabel?: string }) {
     if (!activeId || !activeRun || promptRequests.current.has(activeId)) return;
+    if (!canSubmitInstruction()) return;
     const sessionId = activeId, runId = activeRun.id;
     const requestId = Symbol(sessionId);
     promptRequests.current.set(sessionId, requestId);
@@ -568,6 +566,7 @@ export function App() {
 
   function answerClarification(answers: Record<string, string>) {
     if (!visibleClarification) return;
+    if (!canSubmitInstruction()) return;
     const response = visibleClarification.questions
       .map((question) => `${question.header}｜${question.question}\n${answers[question.id]?.trim() || "采用合理默认值"}`)
       .join("\n\n");
@@ -600,7 +599,7 @@ export function App() {
             <button className="icon-button project-panel-toggle" aria-label={t(navigationVisible ? "Hide project panel" : "Show project panel")} title={t(navigationVisible ? "Hide project panel" : "Show project panel")} aria-controls="project-panel" aria-expanded={navigationVisible} onClick={toggleNavigation}>{navigationVisible ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}</button>
             <button className="icon-button tool-panel-toggle" aria-label={t(toolVisible ? "Hide tool panel" : "Show tool panel")} title={t(toolVisible ? "Hide tool panel" : "Show tool panel")} aria-controls="workbench-tools" aria-expanded={toolVisible} onClick={() => setToolOpen(!toolVisible)}><PanelLeft size={17} /></button>
           </div><span className="project-kicker">{t("Project")}</span><div className="project-heading"><h2>{activeRun?.title ?? active?.title ?? (loading ? t("Connecting…") : t("Design workspace"))}</h2>{activeRun?.classification && <span className="project-category-tags" aria-label={t("Project categories")}>{[activeRun.classification.primary, ...activeRun.classification.secondary].map(id => <span key={id}>{t(PROJECT_CATEGORIES.find(c => c.id === id)?.en ?? id)}</span> )}</span>}</div></div>
-          <div className="header-actions"><span className="saved publication-status" role="status" title={t(publicationLabel)}><Upload size={14} /> {t(publicationLabel)}</span><button disabled={!activeRunId || openingAssets} title={t("Open project assets folder")} onClick={() => void openAssetsFolder()}><Grid2X2 size={15} /> {t("Assets")} <em>{visibleAssets.length}</em></button><LanguageToggle /></div>
+          <div className="header-actions"><span className="saved publication-status" role="status" title={t(publicationLabel)}><Upload size={14} /> {t(publicationLabel)}</span>{!cloudEnabled && <LocalWorkspaceActions runId={activeRunId} assetCount={visibleAssets.length} onError={message => { setNotice(message); window.setTimeout(() => setNotice(undefined), 5000); }}/>}</div>
         </header>
         <div className="workspace-content">
           {view === "overview" && <ProjectOverview run={activeRun} workflow={workflow} assets={visibleAssets} files={projectFiles.files} running={agentRunning} pending={pendingAgentStatus} onNavigate={navigate} />}
@@ -615,7 +614,7 @@ export function App() {
 
       </section>
       <aside className={`workbench-tools${view === 'canvas' ? ' solution-library-open' : ''}`} id="workbench-tools" hidden={!toolVisible} aria-label={t("Workbench tools")}>
-      <div className="conversation-container" hidden={!conversationView}><AgentPanel canResume={["interrupted", "waiting_for_images"].includes(activeRun?.status ?? "")} connected={Boolean(health?.ok && !connectionError)} disabled={!activeRun || !activeId || loading || creating} timeline={activeRun?.activity ?? timeline} workflow={activeRun ? workflow : []} streamingText={streamingText} running={agentRunning} stopping={stopping} pendingAgentStatus={pendingAgentStatus} clarification={visibleClarification} onSend={send} onStop={() => void stopAgent()} onAnswerClarification={answerClarification} onDismissClarification={() => { if (visibleClarification) setAnsweredClarificationId(visibleClarification.id); setLiveClarification(undefined); }} /></div>
+      <div className="conversation-container" hidden={!conversationView}><AgentPanel canSubmit={canSubmitInstruction} onPreviewProject={() => navigate("preview")} canResume={["interrupted", "waiting_for_images"].includes(activeRun?.status ?? "")} connected={Boolean(health?.ok && !connectionError)} disabled={!activeRun || !activeId || loading || creating} timeline={activeRun?.activity ?? timeline} workflow={activeRun ? workflow : []} streamingText={streamingText} running={agentRunning} stopping={stopping} pendingAgentStatus={pendingAgentStatus} clarification={visibleClarification} onSend={send} onStop={() => void stopAgent()} onAnswerClarification={answerClarification} onDismissClarification={() => { if (visibleClarification) setAnsweredClarificationId(visibleClarification.id); setLiveClarification(undefined); }} /></div>
       {view === 'canvas' && <div className="solution-library-switch" role="group" aria-label={t('Editor library')}>
         <button aria-pressed={editorLibrary === 'versions'} onClick={() => setEditorLibrary('versions')}><Layers3 size={16} aria-hidden="true" />{t('Versions')}</button>
         <button aria-pressed={editorLibrary === 'assets'} onClick={() => setEditorLibrary('assets')}><Images size={16} aria-hidden="true" />{t('Assets')}</button>

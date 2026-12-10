@@ -14,3 +14,7 @@ docs/research/
 /research/
 output/
 data/
+workspace/users/
+workspace/cloud.sqlite*
+deploy/cloud/cloud.env
+deploy/cloud/tls/

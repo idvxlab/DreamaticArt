@@ -1,3 +1,4 @@
+import { markGenerationUncertain, uncertainGeneration } from './cloud-policy.js';
 import { Agent, fetch, FormData } from 'undici';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -49,11 +50,13 @@ export interface ImageRequestOptions {
 }
 /** Per-request dispatcher: never change Pi/provider/global HTTP behavior. Deadline also covers image downloads. */
 export async function requestImage(options: ImageRequestOptions): Promise<{ bytes: Buffer; usage?: unknown }> {
+  const started = Date.now();
   const timeout = AbortSignal.timeout(options.timeoutMs);
   const signal = AbortSignal.any([options.signal, timeout]);
   const dispatcher = new Agent({ headersTimeout: options.timeoutMs, bodyTimeout: options.bodyIdleTimeoutMs,
     connect: { timeout: Math.min(30_000, options.timeoutMs) } });
   let phase: ImageFailure['phase'] = 'generation';
+  let dispatched=false;
   const limit = options.maxResponseBytes ?? 67_108_864;
   if (!Number.isSafeInteger(limit) || limit < 1) { await dispatcher.destroy(); throw new Error('Invalid image response byte limit'); }
   const tooLarge = () => new ImageRequestError({ message: `Image ${phase} exceeds response byte limit (${limit})`, code: 'IMAGE_RESPONSE_TOO_LARGE', phase, retryable: false });
@@ -85,6 +88,8 @@ export async function requestImage(options: ImageRequestOptions): Promise<{ byte
       if (options.responseFormat && options.responseFormat !== 'auto') body.set('response_format', options.responseFormat);
       for (const image of inputs) body.append(inputs.length === 1 ? 'image' : 'image[]', new Blob([new Uint8Array(image.bytes)], { type: image.mimeType }), image.filename);
     } else body = JSON.stringify({ model: options.model, prompt: options.prompt, size: options.size, response_format: options.responseFormat });
+    signal.throwIfAborted();
+    dispatched=true;
     const response = await fetch(options.url, { dispatcher, signal, method: 'POST',
       headers: { Authorization: `Bearer ${options.apiKey}`, ...(inputs.length ? {} : { 'Content-Type': 'application/json' }) }, body });
     if (!response.ok) {
@@ -109,11 +114,13 @@ export async function requestImage(options: ImageRequestOptions): Promise<{ byte
     if (!bytes.length) throw new ImageRequestError({ message: 'Empty image result', code: 'IMAGE_EMPTY_RESPONSE', phase, retryable: true });
     return { bytes, usage: payload.usage };
   } catch (error) {
+    if(dispatched && (phase==='download' || !(error instanceof ImageRequestError) && !/ECONNREFUSED|ENOTFOUND/.test(String((error as {cause?:{code?:string}})?.cause?.code ?? ''))))markGenerationUncertain();
     options.signal.throwIfAborted();
     if (error instanceof ImageUsageError) throw error.cause;
     if (error instanceof ImageRequestError) throw error;
     if (error instanceof SyntaxError) throw new ImageRequestError({ message: 'Invalid image response JSON', code: 'IMAGE_INVALID_RESPONSE', phase, retryable: true });
-    throw transportError(error, phase, timeout.aborted);
+    const failure = transportError(error, phase, timeout.aborted).failure;
+    throw new ImageRequestError({ ...failure, timeoutMs: options.timeoutMs, elapsedMs: Date.now() - started });
   } finally { await dispatcher.destroy(); }
 }
 
@@ -131,7 +138,7 @@ export async function retryImage<T>(operation: () => Promise<T>, options: {
       options.signal.throwIfAborted();
       // Programming, persistence and policy errors are not provider failures and must propagate.
       if (!(error instanceof ImageRequestError)) throw error;
-      if (!error.failure.retryable || attempt === limit) return { ok: false, error: error.failure, attempts: attempt };
+      if (uncertainGeneration() || !error.failure.retryable || attempt === limit) return { ok: false, error: error.failure, attempts: attempt };
       const waitMs = Math.min(60_000, Math.max(error.failure.retryAfterMs ?? 0, 2000 * 2 ** (attempt - 1)));
       await options.onRetry?.(attempt, error.failure, waitMs);
       await (options.sleep ?? ((ms, signal) => delay(ms, undefined, { signal })))(waitMs, options.signal);

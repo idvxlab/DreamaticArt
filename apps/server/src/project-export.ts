@@ -138,13 +138,15 @@ export async function prepareProjectExport(workspaceDir: string, runId: string, 
         await writeFile(join(packageDir, file), JSON.stringify(usage, null, 2));
         if (!files.includes(file)) files.push(file);
       }
-      // Publication metadata is applied after checking approved source integrity.
-      // Only the export snapshot changes, never the committed Run.
-      await writeFile(join(packageDir, entry), annotateModelUsage(await readFile(join(packageDir, entry), "utf8"), usage).replace("</aside>", [...usage.reasoning, ...usage.generation].some(item => item.source === "publication_config_fallback") ? "<br><small>Missing historical records supplemented from settings at publication / 缺失的历史模型记录按发布时配置补录</small></aside>" : "</aside>"));
     }
     const previewEntry = typeof manifest.modelPreviewEntry === "string" && files.includes(manifest.modelPreviewEntry) ? manifest.modelPreviewEntry : entry;
+    // Brand only the export snapshot after approval checks; never rewrite the committed Run.
+    const usage: ModelUsage = manifest.modelUsage ?? { schemaVersion: 1, reasoning: [], generation: [] };
+    for (const page of new Set([entry, previewEntry])) {
+      await writeFile(join(packageDir, page), annotateModelUsage(await readFile(join(packageDir, page), "utf8"), usage));
+    }
     const entryUrl = previewEntry.split("/").map(encodeURIComponent).join("/");
-    // A portable launcher; the approved page itself is copied byte-for-byte.
+    // Portable launcher for the branded export snapshot.
     await writeFile(join(packageDir, "index.html"), `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${entryUrl}"><title>Dreamatic · Art Preview</title><a href="${entryUrl}">Open preview</a>\n`);
     await writeFile(join(packageDir, "package-manifest.json"), JSON.stringify({ runId, exportedAt: new Date().toISOString(), entry, files: [...files, "index.html", "package-manifest.json"] }, null, 2));
     if (options.publication) await writeFile(join(packageDir, "publication.json"), JSON.stringify(options.publication, null, 2));

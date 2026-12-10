@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {mkdtemp,rm,stat} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {bootstrapAdmin} from '../../../scripts/cloud-bootstrap-admin.mjs';
+import {CloudStore} from '../dist/cloud-store.js';
+test('administrator bootstrap requires an existing verified account and preserves its ID and allowance',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'dreamatic-admin-bootstrap-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const authPath=join(root,'auth.sqlite'),cloudPath=join(root,'cloud.sqlite'),db=new DatabaseSync(authPath);
+ db.exec('CREATE TABLE users(id TEXT PRIMARY KEY,email TEXT,name TEXT,email_verified INTEGER,verified_at INTEGER,password TEXT)');
+ db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run('stable-id','nan.cao@gmail.com','Nan',1,Date.now(),'unchanged-password-hash');db.close();
+ const args={authPath,cloudPath,email:' NAN.CAO@gmail.com '};
+ assert.equal(bootstrapAdmin(args).applied,false);assert.equal(await stat(cloudPath).then(()=>true).catch(()=>false),false);
+ assert.throws(()=>bootstrapAdmin({...args,email:'missing@example.com',apply:true}),/does not exist/);
+ assert.equal(bootstrapAdmin({...args,apply:true}).id,'stable-id');
+ const cloud=new CloudStore(cloudPath);cloud.adjust('operator','stable-id',4,'Existing allowance');cloud.close();
+ assert.equal(bootstrapAdmin({...args,apply:true}).quota_limit,7);
+ const unchanged=new DatabaseSync(authPath,{readOnly:true});assert.equal(unchanged.prepare('SELECT password FROM users').get().password,'unchanged-password-hash');unchanged.close();
+});

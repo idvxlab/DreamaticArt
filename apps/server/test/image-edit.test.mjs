@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
@@ -6,7 +7,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {editProjectImage,imageEditSettings} from '../dist/image-edit.js';
 import {projectFiles,projectFileContent} from '../dist/project-files.js';
-const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==','base64');
+const png=await sharp({create:{width:1,height:1,channels:4,background:{r:255,g:0,b:0,alpha:1}}}).png().toBuffer();
 async function fixture(t,handler){
  const workspace=await mkdtemp(join(tmpdir(),'dreamatic-edit-'));t.after(()=>rm(workspace,{recursive:true,force:true}));
  const root=join(workspace,'runs','demo');await mkdir(join(root,'artifacts'),{recursive:true});
@@ -14,7 +15,7 @@ async function fixture(t,handler){
  await writeFile(join(root,'attachments.json'),JSON.stringify([{name:'source.png',mimeType:'image/png',data:png.toString('base64')}]));
  const server=createServer(handler);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{server.closeAllConnections();server.close(resolve)}));
  const origin=`http://127.0.0.1:${server.address().port}`;
- const env={DREAMATIC_IMAGE_API_KEY:'fixture-key',DREAMATIC_IMAGE_BASE_URL:origin,DREAMATIC_IMAGE_MODEL:'generation-model',DREAMATIC_IMAGE_EDIT_MODEL:'edit-model',DREAMATIC_IMAGE_EDIT_SIZE:'auto',DREAMATIC_IMAGE_TIMEOUT_MS:'2000'};
+ const env={DREAMATIC_IMAGE_SAVE_FORMAT:'png',DREAMATIC_IMAGE_API_KEY:'fixture-key',DREAMATIC_IMAGE_BASE_URL:origin,DREAMATIC_IMAGE_MODEL:'generation-model',DREAMATIC_IMAGE_EDIT_MODEL:'edit-model',DREAMATIC_IMAGE_EDIT_SIZE:'auto',DREAMATIC_IMAGE_TIMEOUT_MS:'2000'};
  return {workspace,root,origin,env};
 }
 test('edits send original image multipart bytes and persist separate media with provenance',async t=>{
@@ -144,4 +145,13 @@ test('generation enforces size confirmations before provider calls and retains a
  const result=await edit('Output 32x32',{confirmConflict:true,acceptAdaptation:true});assert.equal(calls,1);
  assert.equal(result.requestSize,'16x16');assert.deepEqual(result.targetDimensions,{width:1,height:1});assert.equal(result.dimensionStatus,'exact');
  const record=JSON.parse(await readFile(join(f.root,'inputs/media-edits',result.editId+'.json'),'utf8'));assert.equal(record.requestSize,'16x16');assert.equal(record.sizeOptions.confirmConflict,true);
+});
+
+test('JPG configuration saves a real JPEG edit and retains the source PNG and receipt geometry',async t=>{
+ const output=await sharp({create:{width:64,height:48,channels:3,background:'blue'}}).png().toBuffer();
+ const f=await fixture(t,(_req,res)=>res.end(JSON.stringify({data:[{b64_json:output.toString('base64')}]})));
+ const result=await editProjectImage(f.workspace,'demo','artifacts/source.png','Use a blue background',new AbortController().signal,{...f.env,DREAMATIC_IMAGE_SAVE_FORMAT:'jpg',DREAMATIC_IMAGE_JPEG_QUALITY:'80'});
+ assert.match(result.path,/\.jpg$/);const saved=await projectFileContent(f.workspace,'demo',result.id);assert.equal((await sharp(saved.data).metadata()).format,'jpeg');assert.deepEqual(result.outputDimensions,{width:64,height:48});
+ assert.deepEqual(await readFile(join(f.root,'artifacts/source.png')),png);
+ const records=await readdir(join(f.root,'inputs/media-edits'));const receipt=JSON.parse(await readFile(join(f.root,'inputs/media-edits',records[0]),'utf8'));assert.equal(receipt.outputId,result.id);assert.deepEqual(receipt.outputDimensions,result.outputDimensions);
 });

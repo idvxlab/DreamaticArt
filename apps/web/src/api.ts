@@ -1,8 +1,10 @@
+import { appFetch as fetch, cloudMessage, assertCloudAllowance } from './cloud-client';
 import type { EditAttempt, SolutionImageProgress } from '@dreamatic/project-data';
 import type { AgentSession, Asset, CanvasState, RunView, SessionView, WorkflowEvent } from "./types";
 
 async function parse<T>(response: Response): Promise<T> {
-  const value = (await response.json()) as T | { error: string };
+  const value = (await response.json()) as T | { error: string; code?: string };
+  if (!response.ok && value && typeof value === "object" && "code" in value && value.code) throw new Error(cloudMessage(String(value.code)));
   if (!response.ok) throw new Error("error" in (value as object) ? (value as { error: string }).error : response.statusText);
   return value as T;
 }
@@ -20,6 +22,7 @@ async function withResponseTimeout<T>(request: (signal: AbortSignal) => Promise<
 
 const getCache = new Map<string, { etag: string; value: unknown }>();
 const getInFlight = new Map<string, Promise<unknown>>();
+export function resetApiCache(){getCache.clear();getInFlight.clear();}
 async function conditionalGet<T>(url: string): Promise<T> {
   const pending = getInFlight.get(url);
   if (pending) return pending as Promise<T>;
@@ -46,6 +49,7 @@ export async function listSessions(): Promise<SessionView[]> {
 }
 
 export async function createSession(projectId?: string, title?: string): Promise<SessionView> {
+  if (!projectId) assertCloudAllowance();
   return withResponseTimeout(async signal => parse(await fetch("/api/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, title }), signal })));
 }
 
@@ -111,7 +115,7 @@ export type WorkflowStreamMessage =
 
 export function streamWorkflow(runId: string, onEvent: (event: WorkflowStreamMessage) => void): () => void {
   const source = new EventSource(`/api/runs/${encodeURIComponent(runId)}/workflow/stream`);
-  source.onmessage = (message) => onEvent(JSON.parse(message.data) as WorkflowStreamMessage);
+  source.onmessage = message => onEvent(JSON.parse(message.data) as WorkflowStreamMessage);
   return () => source.close();
 }
 
@@ -191,7 +195,8 @@ export async function streamPrompt(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text, images, projectId, compactEvents: true }),
   });
-  if (!response.ok || !response.body) throw new Error(`Request failed: ${response.status}`);
+  if (!response.ok) await parse(response);
+  if (!response.body) throw new Error(`Request failed: ${response.status}`);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -254,10 +259,6 @@ export async function getPublicationStatus(runId: string): Promise<PublicationSt
 }
 export async function publishProject(runId: string, creator: PublishCreator, overwriteConfirmed: boolean, versionId: string | null): Promise<{ projectId: string; previewUrl: string; galleryUrl: string }> {
   return parse(await fetch(`/api/runs/${encodeURIComponent(runId)}/publish`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmed: true, creator, overwriteConfirmed, versionId }) }));
-}
-
-export async function openProjectAssets(runId: string): Promise<void> {
-  await parse(await fetch(`/api/runs/${encodeURIComponent(runId)}/assets/open`, { method: "POST" }));
 }
 
 export interface PortfolioResult { path: string; filename: string; pages: number; bytes: number; selected: number; warnings: string[]; sha256: string }

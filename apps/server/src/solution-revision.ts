@@ -1,3 +1,4 @@
+import { encodeGeneratedImage } from './image-storage.js';
 import { imageEndpoints } from '@dreamatic/project-data/image-endpoints';
 import { buildMediaSolutionRevision } from './solution-video-revision.js';
 import { checkpointHash, readCheckpoint, validCheckpointImage, restoreShowcase, saveShowcase } from './solution-checkpoint.js';
@@ -297,9 +298,7 @@ export async function produceImage(image: ReturnType<typeof plannedImages>[numbe
       }
     }, { maxAttempts: Number(setting('DREAMATIC_IMAGE_RETRY_ATTEMPTS')), signal });
     if (!result.ok) throw new Error(`Could not generate ${image.id}: ${result.error.message}`);
-    const extension = imageBytesKind(result.value.bytes);
-    if (!extension) throw new Error('The image provider returned an invalid image');
-    return { bytes: result.value.bytes, extension };
+    return await encodeGeneratedImage(result.value.bytes, process.env, signal);
   } finally {
     release();
   }

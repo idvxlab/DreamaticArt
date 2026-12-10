@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Download, ExternalLink, FileImage, Share2, Upload } from "lucide-react";
+import { FileImage, Share2, Upload } from "lucide-react";
 import { useI18n } from "../i18n";
-import { downloadPortfolio, downloadProject, getHtmlPreview, solutionFileUrl, type SolutionVersion } from "../api";
+import { getHtmlPreview, solutionFileUrl, type SolutionVersion } from "../api";
 import { usePublication } from "../publication-state";
 import { assetUrl } from "../asset-url";
 import { PublishDialog } from "./PublishDialog";
@@ -47,10 +47,6 @@ export function Showcase({ run, entry, version, finalVersionId, selectionError, 
     catch { setShareMessage("Could not copy the link. Please try again."); }
   }
 
-  const [exporting, setExporting] = useState(false);
-  const [pdfExporting, setPdfExporting] = useState(false);
-  const [pdfResult, setPdfResult] = useState<Awaited<ReturnType<typeof downloadPortfolio>>>();
-  const [exportError, setExportError] = useState<string>();
   useEffect(() => {
     // Invalidate in-flight requests when switching projects or rebuilding.
     previewRequest.current++;
@@ -59,8 +55,6 @@ export function Showcase({ run, entry, version, finalVersionId, selectionError, 
     setPreviewError(undefined);
     setPreviewPages([]);
     setPreviewMode(false);
-    setExportError(undefined);
-    setPdfResult(undefined);
 
   }, [run?.id, run?.presentation?.entry, run?.presentation?.mode, run?.stages.build, version?.id]);
   useEffect(() => () => { previewRequest.current++; }, []);
@@ -69,7 +63,6 @@ export function Showcase({ run, entry, version, finalVersionId, selectionError, 
     if (!run || run.stages.build !== "completed") return;
     const entry = path?.startsWith(`runs/${run.id}/`) ? path.slice(`runs/${run.id}/`.length) : path;
     const request = ++previewRequest.current;
-    setExportError(undefined);
     setPreviewMode(true); setPreviewUrl(undefined); setPreviewError(undefined); setPreviewPages([]);
     try {
       const preview = await getHtmlPreview(run.id, entry);
@@ -78,23 +71,6 @@ export function Showcase({ run, entry, version, finalVersionId, selectionError, 
     } catch (error) {
       if (request === previewRequest.current) setPreviewError(error instanceof Error ? error.message : String(error));
     }
-  }
-  async function exportProject() {
-    if (!run || exporting) return;
-    setExporting(true); setExportError(undefined);
-    const runId = run.id;
-    const request = previewRequest.current;
-    try { await downloadProject(runId, version?.id); }
-    catch (error) { if (request === previewRequest.current) setExportError(error instanceof Error ? error.message : String(error)); }
-    finally { setExporting(false); }
-  }
-  async function exportPdf() {
-    if (!run || pdfExporting) return;
-    const request = previewRequest.current;
-    setPdfExporting(true); setExportError(undefined); setPdfResult(undefined);
-    try { const result = await downloadPortfolio(run.id); if (request === previewRequest.current) setPdfResult(result); }
-    catch (error) { if (request === previewRequest.current) setExportError(error instanceof Error ? error.message : String(error)); }
-    finally { setPdfExporting(false); }
   }
   const showcaseAvailable = run?.presentation?.mode === "html" ? run.stages.build === "completed" : Boolean(run?.showcasePath);
 
@@ -118,12 +94,10 @@ export function Showcase({ run, entry, version, finalVersionId, selectionError, 
             {awaitingSelection ? <><p role={selectionError || versionUnavailable ? "alert" : "status"}>{t(selectionError ?? (versionUnavailable ? "The final solution is unavailable." : "Loading final solution…"))}</p>{(selectionError || versionUnavailable) && <button onClick={onRetrySelection}>{t("Retry preview")}</button>}</>
               : <><p role={previewError ? "alert" : "status"}>{previewError ?? t("Preparing interactive preview…")}</p>{previewError && <button onClick={() => void openHtml(entry ?? run?.presentation?.entry)}>{t("Retry preview")}</button>}</>}
           </div>}
-          {showcaseUrl && <div className="preview-actions"><a href={showcaseUrl} target="_blank" rel="noreferrer"><ExternalLink size={14} /> {t("Open")}</a><button disabled={exporting || run?.stages.build !== "completed"} onClick={() => void exportProject()}><Download size={14} /> {exporting ? t("Exporting…") : t("Export")}</button>{!version && run?.presentation?.mode !== "html" && <button disabled={pdfExporting || run?.stages.build !== "completed"} onClick={() => void exportPdf()}><Download size={14} /> {pdfExporting ? t("Generating PDF…") : t("Portfolio PDF")}</button>}{version && !isFinal && <button disabled={selectingFinal} onClick={() => onSelectFinal(version)}>{t("Set as final")}</button>}<button title={htmlPublicationBlocked ? t("HTML UX/UI projects cannot currently be published to the official Gallery") : undefined} disabled={!canPublishVersion || htmlPublicationBlocked || exporting || run?.stages.build !== "completed"} onClick={() => setPublishOpen(true)}><Upload size={14} /> {t("Publish")}</button><button disabled={!publishedLink || exporting} title={!publishedLink ? t("Publish this project before sharing") : t("Copy and open published project")} onClick={() => void shareProject()}><Share2 size={14} /> {t("Share")}</button></div>}
-          {htmlPublicationBlocked && <small className="preview-model-credit">{t("HTML UX/UI projects cannot currently be published to the official Gallery")}</small>}
-          <small className="preview-model-credit">{t("Reasoning models")}: {[...new Set(run?.modelUsage?.reasoning.map(item => item.model) ?? [])].join(" · ") || t("Not recorded")}<br />{t("Generation models")}: {[...new Set(run?.modelUsage?.generation.map(item => item.model) ?? [])].join(" · ") || t("Not recorded")}</small>
+          {showcaseUrl && <div className="preview-actions">{version && !isFinal && <button disabled={selectingFinal} onClick={() => onSelectFinal(version)}>{t("Set as final")}</button>}<button title={htmlPublicationBlocked ? t("HTML UX/UI projects cannot currently be published to the official Gallery") : undefined} disabled={!canPublishVersion || htmlPublicationBlocked || run?.stages.build !== "completed"} onClick={() => setPublishOpen(true)}><Upload size={14} /> {t("Publish")}</button><button disabled={!publishedLink} title={!publishedLink ? t("Publish this project before sharing") : t("Copy and open published project")} onClick={() => void shareProject()}><Share2 size={14} /> {t("Share")}</button></div>}
+          {htmlPublicationBlocked && <small className="preview-publication-note">{t("HTML UX/UI projects cannot currently be published to the official Gallery")}</small>}
+          <small className="preview-brand-credit">Design by Dreamatic·Art</small>
           {shareMessage && <p className={`preview-share-message${shareMessageFading ? " fading" : ""}`} role="status">{t(shareMessage)}</p>}
-          {pdfResult && <p className="preview-pdf-result" role="status"><a href={assetUrl(pdfResult.path)} target="_blank" rel="noreferrer">{t("Open PDF")}</a> · {pdfResult.pages} {t("pages")} · {(pdfResult.bytes / 1048576).toFixed(1)} MB{pdfResult.warnings.map((warning, i) => <span key={i}><br />{warning}</span>)}</p>}
-          {exportError && <p className="preview-export-error" role="alert">{exportError}</p>}
         </section>
     ) : <section className="empty-canvas"><div className="empty-orbit"><div><FileImage size={28} /></div></div><p className="eyebrow">{t("Preview")}</p><h1>{t("No works to preview yet")}</h1><p>{t("Generated works will appear here when they are ready.")}</p></section>}
     {publishOpen && run && canPublishVersion && !htmlPublicationBlocked && <PublishDialog key={`${run.id}:${expectedVersionId}`} runId={run.id} title={version?.title ?? run.title} versionId={expectedVersionId} onClose={() => setPublishOpen(false)} />}

@@ -1,3 +1,4 @@
+import { beginGeneration, settleGeneration, failedGenerationState, markGenerationUncertain } from './cloud-policy.js';
 import type { EditAttempt, SolutionImageProgress } from '@dreamatic/project-data';
 import { editActivityLog } from './edit-activity.js';
 import { createHash } from 'node:crypto';
@@ -100,9 +101,16 @@ async function readTask(path: string): Promise<SolutionTask | undefined> {
 async function taskStatus(workspace: string, runId: string, path: string, task: SolutionTask, running = active.has(path)): Promise<SolutionTask> {
   const outputs = await Promise.all(task.outputIds.map(id => findSolutionVersion(workspace, runId, id)));
   // The atomic version commit is authoritative after a restart.
-  if (outputs.every(output => output?.taskId === task.id)) return { ...task, status: 'succeeded' };
+  // Keep the operation active until cleanup and quota settlement finish.
   if (running) return task.status === 'waiting' ? task : { ...task, status: 'running' };
-  if (task.status === 'running' || task.status === 'waiting') return { ...task, status: 'interrupted' };
+  if (outputs.every(output => output?.taskId === task.id)) return { ...task, status: 'succeeded' };
+  if (task.status === 'running' || task.status === 'waiting') {
+    // A read begun before the final atomic write can finish after active.delete.
+    // Refresh once before treating the saved state as a process interruption.
+    const latest=await readTask(path);
+    if(latest && latest.status!==task.status)return taskStatus(workspace,runId,path,latest,false);
+    return { ...task, status: 'interrupted' };
+  }
   return task;
 }
 
@@ -199,6 +207,8 @@ async function start(repoRoot: string, workspace: string, runId: string, input: 
     const materialSnapshot = input.materialEdit
       ? saved?.materialSnapshot ?? await snapshotMaterials(workspace, parents[0]!, directory, input.materialEdit, controller.signal)
       : undefined;
+    const ticket = beginGeneration('solution',runId,input.id,{parentIds:input.parentIds,sourceNotes:input.sourceNotes,prompt:input.prompt,operation:input.operation,outputCount:input.outputCount,replacement:input.replacement,materialEdit:input.materialEdit,promptNodeId:input.promptNodeId});
+    if (ticket?.replay) { active.delete(path); if(saved) return saved; throw new Error('Operation requires recovery'); }
     const task: SolutionTask = {
       id: input.id, parentIds: input.parentIds, sourceNotes: input.sourceNotes, prompt: input.prompt,
       operation: input.operation, outputCount: input.outputCount, ...(input.materialEdit && materialSnapshot ? { materialEdit: input.materialEdit, materialSnapshot } : {}), ...(input.originalPrompt ? { originalPrompt: input.originalPrompt } : {}),
@@ -207,7 +217,7 @@ async function start(repoRoot: string, workspace: string, runId: string, input: 
       createdAt: saved?.createdAt ?? new Date().toISOString(), attempt, activity: [...(saved?.activity ?? []), activity.attempt],
       outputId: outputIds[0]!, outputIds, phase: 'planning', completed: 0, status: 'waiting'
     };
-    await atomic(path, task);
+    try { await atomic(path, task); } catch(error) { settleGeneration(ticket,'failed'); throw error; }
     completion.done = execute().catch(error => console.error('Could not persist solution task result', error));
     return structuredClone(task);
 
@@ -244,6 +254,7 @@ async function start(repoRoot: string, workspace: string, runId: string, input: 
         task.status = 'succeeded';
         await activity.finish('succeeded');
       } catch (error) {
+        if(failedGenerationState(error)==='review')markGenerationUncertain();
         const status = signal.reason === shutdownReason ? 'interrupted' : signal.aborted ? 'cancelled' : 'failed';
         if (task.status === 'succeeded') throw error;
         task.status = status;
@@ -254,6 +265,7 @@ async function start(repoRoot: string, workspace: string, runId: string, input: 
         try {
           if (staging && (task.materialEdit || task.status === 'succeeded')) await rm(staging, { recursive: true, force: true });
         } finally {
+          settleGeneration(ticket, task.status === 'succeeded' ? 'succeeded' : task.status === 'interrupted' ? 'review' : 'failed');
           active.delete(path);
           release?.();
         }

@@ -1,3 +1,4 @@
+import { markGenerationUncertain } from './cloud-policy.js';
 import { videoEndpoint, videoRequest, normalizeVideoTask, type VideoProtocol } from './video-protocol.js';
 import { Agent } from 'undici';
 import { createHash, randomUUID } from 'node:crypto';
@@ -66,7 +67,7 @@ export async function generateVideo(options: { root: string; id: string; request
     try { task = JSON.parse(await readFile(path,'utf8')); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; task = { id: options.id, signature, protocol, base:c.base, model:c.model, request: JSON.parse(JSON.stringify(options.request, (_key,value) => typeof value === 'string' && value.startsWith('data:') ? `sha256:${videoHash(value)}` : value)), status:'submitting',attempt:0,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString() }; }
     const save = async () => { task.updatedAt=new Date().toISOString(); await json(path,task); await options.onUpdate?.(structuredClone(task)); };
     if (task.status === 'succeeded' && task.path && task.posterPath && await readFile(join(options.root,task.path)).then(b => videoHash(b) === task.digest).catch(()=>false) && await readFile(join(options.root,task.posterPath)).then(b => videoHash(b) === task.posterDigest).catch(()=>false)) return task;
-    if (!task.remoteId && ['unknown','submitting'].includes(task.status) && task.attempt > 0) throw new Error('Video submission result is unknown. Inspect the provider task list; automatic resubmission is blocked to avoid duplicate charges.');
+    if (!task.remoteId && ['unknown','submitting'].includes(task.status) && task.attempt > 0) {markGenerationUncertain(); throw new Error('Video submission result is unknown. Inspect the provider task list; automatic resubmission is blocked to avoid duplicate charges.');}
     if (!task.remoteId && task.status === 'failed' && task.httpStatus && task.httpStatus < 500 && task.httpStatus !== 429) throw new Error(task.error ?? `Video provider HTTP ${task.httpStatus}. Correct the configuration before submitting again.`);
     while (slots >= Number(c.get('CONCURRENCY'))) await delay(100,undefined,{signal});
     slots++;
@@ -138,6 +139,7 @@ export async function generateVideo(options: { root: string; id: string; request
         } else task.remoteCancel='unsupported';
       }
       if (!['unknown','failed','cancelled'].includes(task.status)) task.status='interrupted';
+      if(['unknown','interrupted'].includes(task.status) && task.attempt>0)markGenerationUncertain();
       await save(); throw new Error(task.error);
     } finally { slots--; }
   })();

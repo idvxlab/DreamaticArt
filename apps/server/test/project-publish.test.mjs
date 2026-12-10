@@ -81,7 +81,7 @@ test('publication fills missing historical model groups from current configurati
  const zip=join(f.workspace,'model.zip');await writeFile(zip,Buffer.from(await new Response(init.body).arrayBuffer()));
  const usage=JSON.parse((await exec('unzip',['-p',zip,'project-test/artifacts/model-usage.json'])).stdout);
  assert.equal(usage.reasoning[0].model,'historic-reason');assert.equal(usage.generation[0].model,'current-image');assert.equal(usage.generation[0].source,'publication_config_fallback');
- const html=(await exec('unzip',['-p',zip,'project-test/artifacts/home/index.html'])).stdout;assert.match(html,/historic-reason/);assert.match(html,/current-image/);
+ const html=(await exec('unzip',['-p',zip,'project-test/artifacts/home/index.html'])).stdout;assert.match(html,/Design by Dreamatic·Art/);assert.doesNotMatch(html,/historic-reason|current-image/);
  assert.deepEqual(JSON.parse((await exec('unzip',['-p',zip,'project-test/plan/model-usage.json'])).stdout),usage);
  return new Response(JSON.stringify({projectId:'published-test',previewUrl:'/gallery-assets/published-test/artifacts/home/index.html',galleryUrl:'/#gallery'}),{status:201});
  };
@@ -162,4 +162,14 @@ test('publication pins the selected solution and packages its page, documents an
  await writeFile(join(snapshot, 'artifacts/selected.png'), 'modified');
  await assert.rejects(publishProject(f.workspace, runId, { confirmed: true, versionId: id, overwriteConfirmed: true }, site), /Version file changed/);
  assert.equal(uploads, 1);
+});
+
+test('cloud publication uses the server identity, excludes private fields and refuses credential forwarding to another origin',async t=>{
+ const f=await fixture(t),original=globalThis.fetch;t.after(()=>globalThis.fetch=original);let calls=0;
+ const config={DREAMATIC_MODE:'cloud',DREAMATIC_PUBLIC_ORIGIN:'https://www.dreamatic.art',DREAMATIC_AUTH_SERVICE_TOKEN:'service-test-secret'};
+ const identity={user:{id:'verified-user',name:'Verified Artist',email:'private@example.com',website:'https://artist.example/'},cookie:'dreamatic_session=test-cookie'};
+ await assert.rejects(publishProject(f.workspace,'project-test',{confirmed:true},'https://other.example',config,identity),/trusted cloud site/);assert.equal(calls,0);
+ await assert.rejects(publishProject(f.workspace,'project-test',{confirmed:true},'https://www.dreamatic.art',config),/signed-in user/);
+ globalThis.fetch=async(_url,init)=>{calls++;assert.equal(init.headers.Cookie,identity.cookie);assert.equal(init.headers['X-Art-Service-Token'],'service-test-secret');const zip=join(f.workspace,'cloud.zip');await writeFile(zip,Buffer.from(await new Response(init.body).arrayBuffer()));const meta=JSON.parse((await exec('unzip',['-p',zip,'project-test/publication.json'])).stdout);assert.deepEqual(meta.creator,{name:'Verified Artist',affiliation:'',website:'https://artist.example/'});assert.equal(JSON.stringify(meta).includes(identity.user.email),false);return new Response(JSON.stringify({projectId:'published-test',previewUrl:'/gallery-assets/published-test/artifacts/home/index.html',galleryUrl:'/#gallery'}),{status:201})};
+ await publishProject(f.workspace,'project-test',{confirmed:true,creator:{name:'Forged Artist',website:'https://forged.example/'}},'https://www.dreamatic.art',config,identity);assert.equal(calls,1);
 });

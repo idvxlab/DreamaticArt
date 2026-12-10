@@ -1,3 +1,4 @@
+import { encodeGeneratedImage } from './image-storage.js';
 import { imageOnlyDesign, videoAvailable } from './video-fallback.js';
 import { historicalStageMatches, imagePlanSignature, legacyImagePlans, reusableImage } from './design-reuse.js';
 import { imageEndpoints } from '@dreamatic/project-data/image-endpoints';
@@ -453,7 +454,7 @@ export async function runDesign(options: PipelineOptions) {
         const ids = [...new Set((params as { ids: string[] }).ids)];
         const imageLocation = (image: PlannedImage) => {
           const signature = hash(JSON.stringify([image, setting('DREAMATIC_IMAGE_MODEL'), setting('DREAMATIC_IMAGE_BASE_URL'), setting('DREAMATIC_IMAGE_GENERATION_ENDPOINT')]));
-          return { signature, path: `artifacts/${image.id}-${signature.slice(0,12)}.png` };
+          return { signature };
         };
         const cached = (image: PlannedImage) => reusableImage(root, image, generated[image.id], legacyPlans, imageLocation(image).signature);
         for (const image of stills) {
@@ -464,7 +465,7 @@ export async function runDesign(options: PipelineOptions) {
         await reportImages();
         const generate = async (imageId: string) => {
         const image = stills.find(i => i.id === imageId); if (!image) throw new Error('Unknown planned image');
-        const { signature, path } = imageLocation(image);
+        const { signature } = imageLocation(image);
         if (await cached(image)) {
           imageItems[image.id] = { ...imageItems[image.id], ok: true, state: 'saved', path: `runs/${runId}/${generated[image.id]!.path}`, reused: true };
           await reportImages();
@@ -501,7 +502,8 @@ export async function runDesign(options: PipelineOptions) {
             output: `Image ${image.id}: ${failure.code}. Retrying after ${Math.round(waitMs / 1000)}s (${attempt + 1}/${maxAttempts}).` });
         } });
         if (!attemptResult.ok) return { failed: true as const, id: image.id, attempts: imageAttempts[image.id]!, error: attemptResult.error };
-        const { bytes } = attemptResult.value;
+        const { bytes, extension } = await encodeGeneratedImage(attemptResult.value.bytes, process.env, signal);
+        const path = `artifacts/${image.id}-${signature.slice(0,12)}.${extension}`;
         await writeFile(join(root, path), bytes);
         await recordSuccessfulImageSize(image.size);
         generated[image.id] = { signature, planSignature: imagePlanSignature(image), generationModel: {model: setting('DREAMATIC_IMAGE_MODEL'), provider: setting('DREAMATIC_IMAGE_BASE_URL')}, path, method: 'image_generate', digest: createHash('sha256').update(bytes).digest('hex') };

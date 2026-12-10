@@ -485,9 +485,7 @@ button:disabled { cursor: not-allowed !important; opacity: .45; }
 .header-actions .language-toggle button:hover:not(:disabled) { background: #eeeee6; color: #454b3a; }
 .header-actions .language-toggle button:focus-visible { outline: 2px solid #819342; outline-offset: 1px; }
 .header-actions .language-toggle button[aria-pressed="true"] { background: #e6e9dd; color: #343e28; box-shadow: 0 1px 2px #292a2510; }
-.preview-model-credit { position: absolute; bottom: 12px; left: 16px; z-index: 2; max-width: calc(100% - 32px); padding: 6px 10px; border-radius: 6px; font-size: 11px; line-height: 1.5; background: rgba(250,250,248,.94); color: #5c6259; overflow-wrap: anywhere; pointer-events: none; }
 .showcase-view { padding-bottom: 58px; }
-.preview-model-credit { bottom: 6px; left: 16px; padding: 0; background: transparent; }
 @media (max-width: 640px) { .workspace-header h2 { max-width: 25vw; } .header-actions .language-toggle button { display: inline-flex; font-size: 10px; } }
 .settings-modal header > button { grid-column: 3; grid-row: 1; justify-self: end; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border-radius: 50%; color: var(--muted); }
 .settings-modal header > button:hover:not(:disabled) { background: #e9ebe1; color: #34392b; }
@@ -611,7 +609,7 @@ button:disabled { cursor: not-allowed !important; opacity: .45; }
 .completion-summary th:first-child, .completion-summary td:first-child { text-align: left; }
 .completion-summary tfoot { font-weight: 600; }
 .workflow-message-bubble .completion-note { margin: 3px 0; font-size: 8px; line-height: 1.45; }
-.completion-summary + .workflow-file-links { margin-top: 8px; }
+.completion-summary + .workflow-completion-actions { margin-top: 8px; }
 
 .brand-row .brand-name { font-weight: 500; white-space: nowrap; }
 .brand-row .brand-name b { color: var(--lime); font-weight: 700; }
@@ -622,7 +620,6 @@ button:disabled { cursor: not-allowed !important; opacity: .45; }
 .project-category-tags { display:flex; gap:4px; max-width:320px; overflow-x:auto; scrollbar-width:none; margin-top:4px; }
 .project-category-tags > span { flex-shrink:0; font-size:10px; line-height:1.4; padding:3px 6px; border-radius:5px; background:#e8eddb; color:#526438; white-space:nowrap; }
 
-.preview-pdf-result { position: absolute; z-index: 3; top: 64px; right: 28px; max-width: 460px; max-height: 180px; overflow: auto; padding: 12px; background: #fff; color: #292a25; border: 1px solid #deded7; border-radius: 8px; font-size: 12px; line-height: 1.6; }
 
 /* Workbench composition reuses the existing panel, navigation and preview styles. */
 [hidden] { display: none !important; }
@@ -1471,3 +1468,23 @@ body:has(#config-panel-updates) .desktop-update-notice:not([data-draining="true"
 .video-progress-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 12px; }
 .video-progress-list .image-progress-label { gap: 12px; flex-wrap: wrap; }
 .video-progress-list small { color: var(--text-muted); }
+
+.preview-brand-credit { position: absolute; bottom: 6px; left: 16px; z-index: 2; max-width: calc(100% - 32px); font-size: 11px; line-height: 1.5; color: #5c6259; pointer-events: none; }
+.preview-publication-note { position: absolute; bottom: 24px; left: 16px; max-width: calc(100% - 32px); font-size: 11px; line-height: 1.5; color: var(--muted); }
+
+.workflow-completion-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
+.workflow-completion-actions button { padding: 4px 0; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.workflow-completion-actions .completion-preview-icon { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 6px; text-decoration: none; }
+.workflow-completion-actions button:hover:not(:disabled) { color: var(--ink); }
+.workflow-completion-actions .completion-preview-icon:hover:not(:disabled) { background: var(--workspace-bg); }
+.workflow-completion-actions button:focus-visible { outline: 2px solid #819342; outline-offset: 3px; }
+.workflow-completion-actions button:disabled { cursor: default; opacity: .5; }
+
+.publish-account { margin: 18px 0; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: #f0f2e9; }
+.publish-account-heading { display: flex; align-items: center; gap: 7px; color: #596547; font-size: 12px; }
+.publish-account-profile { display: flex; align-items: center; gap: 12px; margin: 14px 0; min-width: 0; }
+.publish-account-profile > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.publish-account-profile small { font-size: 11px; color: var(--muted); }
+.publish-account-avatar { display: grid; place-items: center; position: relative; flex: 0 0 42px; width: 42px; height: 42px; border-radius: 50%; background: #e0e6d3; color: #596547; overflow: hidden; }
+.publish-account-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; }
+.publish-account > p { margin: 10px 0 0; font-size: 11px; line-height: 1.7; color: var(--muted); overflow-wrap: anywhere; }

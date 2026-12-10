@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, readdir } from 'node:fs/promises';
@@ -36,6 +37,8 @@ test('Pi SDK completes four stages, reuses a valid run and recovers a changed Ma
  const { createServer } = await import('node:http');
  const { readFile } = await import('node:fs/promises');
  const root = await mkdtemp(join(tmpdir(),'dreamatic-pipeline-')); const old = {...process.env};
+ const editedFixture=(await sharp({create:{width:1,height:1,channels:4,background:'red'}}).png().toBuffer()).toString('base64');
+ const generatedFixture=(await sharp({create:{width:1,height:1,channels:4,background:'black'}}).png().toBuffer()).toString('base64');
  const calls = [];
  let stalledPlanningCalls = 0, persistentStalls = 0;
  let shouldClarify = true;
@@ -47,12 +50,12 @@ test('Pi SDK completes four stages, reuses a valid run and recovers a changed Ma
    imageEdits++;
    assert.match(body, /Change the lamp finish/);
    res.setHeader('Content-Type', 'application/json');
-   res.end(JSON.stringify({data:[{b64_json:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=='}]}));
+   res.end(JSON.stringify({data:[{b64_json:editedFixture}]}));
    return;
   }
   const data = JSON.parse(body || '{}');
   if (req.method === 'GET') { res.setHeader('Content-Type','application/json'); res.end(JSON.stringify({id:'fixture',object:'model'})); return; }
-  if(req.url.endsWith('/images/generations')) { imageRequests++; if(failHero && data.prompt.includes('portrait')) {heroFailureRequests++;res.writeHead(502,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'upstream unavailable'}));return;} await new Promise(resolve=>setTimeout(resolve,1000)); res.setHeader('Content-Type','application/json'); res.end(JSON.stringify({data:[{b64_json:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='}]})); return; }
+  if(req.url.endsWith('/images/generations')) { imageRequests++; if(failHero && data.prompt.includes('portrait')) {heroFailureRequests++;res.writeHead(502,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'upstream unavailable'}));return;} await new Promise(resolve=>setTimeout(resolve,1000)); res.setHeader('Content-Type','application/json'); res.end(JSON.stringify({data:[{b64_json:generatedFixture}]})); return; }
   const system = data.messages.find(m=>m.role==='system')?.content || '';
   if (system.includes('You are Editor adding to an existing design')) {
    assert.ok(data.tools.some(tool => tool.function.name === 'submit_solution_append'));
@@ -233,6 +236,13 @@ test('Pi SDK completes four stages, reuses a valid run and recovers a changed Ma
  assert.ok(!emitted.some(item=>item.type==='workflow_event' && item.event.toolName==='inspect_showcase_images'));
  const manifest=JSON.parse(await readFile(join(root,'runs/project/artifacts/artifact-manifest.json'),'utf8'));
  assert.equal(manifest.artifacts.length,2,'all images are generated and exhibited');
+ const existingImages=JSON.parse(await readFile(join(root,'runs/project/artifacts/generated.json'),'utf8'));
+ const oldFormat=process.env.DREAMATIC_IMAGE_SAVE_FORMAT;const beforeResumeImages=imageRequests;
+ process.env.DREAMATIC_IMAGE_SAVE_FORMAT='png';
+ try { await runDesign({...options,text:'继续完成'}); } finally { if(oldFormat===undefined)delete process.env.DREAMATIC_IMAGE_SAVE_FORMAT;else process.env.DREAMATIC_IMAGE_SAVE_FORMAT=oldFormat; }
+ assert.equal(imageRequests,beforeResumeImages,'changing storage format must not regenerate saved images');
+ assert.deepEqual(JSON.parse(await readFile(join(root,'runs/project/artifacts/generated.json'),'utf8')),existingImages,'saved JPG references and digests survive a PNG setting change');
+
  assert.equal(manifest.classification.primary,'product');
  assert.deepEqual(manifest.showcase.imageIds,['hero','detail']);
  assert.match(await readFile(join(root,'runs/project/showcase.md'),'utf8'),/Art direction/);
@@ -535,8 +545,9 @@ test('Pi SDK completes four stages, reuses a valid run and recovers a changed Ma
  let retryCheckpoint=JSON.parse(await readFile(checkpointPath,'utf8'));delete retryCheckpoint.completed.builder;
  await writeFile(checkpointPath,JSON.stringify(retryCheckpoint));
  const generated=JSON.parse(await readFile(join(root,'runs/project/artifacts/generated.json'),'utf8'));
+ assert.match(generated.hero.path,/\.jpg$/);assert.equal((await sharp(await readFile(join(root,'runs/project',generated.hero.path))).metadata()).format,'jpeg');
  const rawBuilder=JSON.parse(await readFile(join(root,'runs/project/.builder-output.json'),'utf8'));
- const expected='../'+generated.hero.path, typo=expected.replace(/([a-f0-9]{12})(\.png)$/,(_,hash,extension)=>hash.slice(0,8)+hash.slice(9)+extension);
+ const expected='../'+generated.hero.path, typo=expected.replace(/([a-f0-9]{12})(\.(?:png|jpg))$/,(_,hash,extension)=>hash.slice(0,8)+hash.slice(9)+extension);
  rawBuilder.text=rawBuilder.text.replace('dreamatic-image:hero',typo);
  await writeFile(join(root,'runs/project/.builder-output.json'),JSON.stringify(rawBuilder));
  await runDesign({...options,text:'继续完成'});
@@ -626,7 +637,19 @@ test('Pi SDK completes four stages, reuses a valid run and recovers a changed Ma
  process.env.DREAMATIC_IMAGE_GENERATION_ENDPOINT=process.env.DREAMATIC_IMAGE_BASE_URL+'/images/generations';
  process.env.DREAMATIC_VIDEO_POLL_MS='6000';process.env.DREAMATIC_VIDEO_MODEL='replacement-video-model';
  failHero=false;onlyMissingOnResume=true;
- await runDesign({...options,runId:'image-retry',text:'继续完成'});
+ // Exercise the actual cloud SessionRegistry continuation after administrator review.
+ const {CloudStore}=await import('../dist/cloud-store.js');const {cloudContext}=await import('../dist/cloud-policy.js');const {SessionRegistry}=await import('../dist/session-registry.js');const {imageRecovery}=await import('../dist/cloud-recovery.js');
+ const quota=new CloudStore(':memory:',1),cloudUser={id:'recovery-user',email:'recovery@example.com',name:'Recovery'};t.after(()=>quota.close());quota.ensure(cloudUser);
+ const registry=new SessionRegistry(root,root);await registry.initialize();t.after(()=>registry.dispose());const session=await registry.create('Retry saved images','image-retry');
+ const original=quota.reserve(cloudUser.id,'session','image-retry',session.id+':first',{text:'original'},'original');quota.settle(original.operation.id,'review');
+ assert.deepEqual(await imageRecovery(root,quota.operation(original.operation.id)),{saved:1,missing:1});
+ await assert.rejects(cloudContext.run({store:quota,user:cloudUser,key:'blocked'},()=>registry.execute(session.id,'image-retry','继续完成',options.emit)),{code:'RECOVERY_REQUIRED'});
+ quota.resolveReview(original.operation.id,'waiting','admin','Provider confirms previous requests ended');
+ await cloudContext.run({store:quota,user:cloudUser,key:'resume'},()=>registry.execute(session.id,'image-retry','继续完成',options.emit));
+ assert.equal(quota.operation(original.operation.id).state,'succeeded');assert.equal(quota.user(cloudUser.id).quota_used,1);assert.equal(quota.user(cloudUser.id).quota_reserved,0);
+ const beforeReplay=imageRequests;await cloudContext.run({store:quota,user:cloudUser,key:'resume'},()=>registry.execute(session.id,'image-retry','继续完成',options.emit));assert.equal(imageRequests,beforeReplay);
+
+ const otherSession=await registry.create('Other session','image-retry');await assert.rejects(cloudContext.run({store:quota,user:cloudUser,key:'resume'},()=>registry.execute(otherSession.id,'image-retry','继续完成',options.emit)),{code:'IDEMPOTENCY_CONFLICT'});
  assert.equal(await readFile(join(retryRoot,'design.md'),'utf8'),stableDesign,'API changes must not rewrite the completed design');
  const resumedRecords=JSON.parse(await readFile(join(retryRoot,'artifacts/generated.json'),'utf8'));
  assert.equal(resumedRecords.detail.path,stableRecords.detail.path);

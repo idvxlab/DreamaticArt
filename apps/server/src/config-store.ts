@@ -1,3 +1,4 @@
+import { IMAGE_STORAGE_DEFAULTS } from './image-storage.js';
 import { imageEndpointUpdates } from '@dreamatic/project-data/image-endpoints';
 import { VIDEO_DEFAULTS, videoSettings } from './video-config.js';
 import { editCapabilities } from './image-edit-plan.js';
@@ -10,6 +11,8 @@ import { parseEnv } from "node:util";
 
 export interface ConfigField { key: string; label: string; module: string; example: string; description: string; type: string; defaultValue: string; options?: string[]; min?: number; max?: number; restartRequired?: boolean }
 export const CONFIG_FIELDS: ConfigField[] = [
+  { key: 'DREAMATIC_IMAGE_SAVE_FORMAT', label: 'Image save format', module: 'image', example: 'jpg', description: 'Applies to new images only. JPG reduces file size; transparent images remain PNG. Existing images are unchanged.', type: 'select', defaultValue: IMAGE_STORAGE_DEFAULTS.format, options: ['jpg', 'png'] },
+  { key: 'DREAMATIC_IMAGE_JPEG_QUALITY', label: 'JPG quality', module: 'image', example: '85', description: '1–100, higher preserves more detail. Used only when saving JPG. Default 85.', type: 'number', defaultValue: String(IMAGE_STORAGE_DEFAULTS.quality), min: 1, max: 100 },
   ...Object.entries(VIDEO_DEFAULTS).map(([name, defaultValue]): ConfigField => ({
     key: `DREAMATIC_VIDEO_${name}`, label: `Video ${name.toLowerCase().replaceAll('_', ' ')}`, module: 'video',
     example: name === 'MODEL' ? 'your-seedance-model-id' : name === 'CAPABILITIES' ? '{"baseUrl":"https://ark.cn-beijing.volces.com/api/v3","model":"your-seedance-model-id","capabilities":{"textToVideo":true,"imageToVideo":true}}' : defaultValue || (name.endsWith('_PATH') ? '/absolute/path/to/media-tool' : 'Not configured'),
@@ -318,7 +321,7 @@ export const CONFIG_FIELDS: ConfigField[] = [
     "label": "Image generation timeout (ms)",
     "module": "system",
     "example": "300000",
-    "description": "",
+    "description": "Total deadline per image request, including result download. Default 300000 ms (5 minutes); 600000 ms allows 10 minutes. Increasing this cannot resolve an unavailable provider. Timeouts require review before retrying.",
     "type": "number",
     "defaultValue": "300000",
     "min": 1000,
@@ -329,7 +332,7 @@ export const CONFIG_FIELDS: ConfigField[] = [
     "label": "Image body idle timeout (ms)",
     "module": "system",
     "example": "60000",
-    "description": "",
+    "description": "Maximum idle time between image response body chunks, separate from the total image request deadline.",
     "type": "number",
     "defaultValue": "60000",
     "min": 1000,
@@ -487,6 +490,13 @@ export async function saveRuntimeConfig(repoRoot: string, input: Record<string, 
         if (!field || (field.type === "secret") !== (group === "secrets")) throw new Error(`Unsupported configuration field: ${key}`);
         const normalized = validate(field, value);
         if (group !== "secrets" || normalized) updates.set(key, normalized);
+      }
+    }
+    if(input.clearSecrets !== undefined) {
+      if(!Array.isArray(input.clearSecrets))throw new Error('clearSecrets must be an array');
+      for(const key of input.clearSecrets) {
+        if(typeof key!=='string' || !CONFIG_FIELDS.some(field=>field.key===key && field.type==='secret') || updates.has(key))throw new Error('Invalid secret clearing request');
+        updates.set(key,'');
       }
     }
     const text = await source(path);

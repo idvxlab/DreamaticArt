@@ -880,11 +880,20 @@
   "This endpoint belongs to a different service than the base URL. Your image API key will be sent to this endpoint. Check the address before generating.": "此接口与基础地址属于不同服务。图片 API 密钥将发送到此接口，请在生成前核对地址。",
   "Use automatic endpoint": "恢复自动地址",
   "Video generation progress": "视频生成进度",
-  "Video generation can take several minutes. Keep Dreamatic \u00b7 Art running until the task finishes.": "视频生成可能需要几分钟，请保持 Dreamatic · Art 运行直至任务结束。",
+  "Video generation can take several minutes. Keep Dreamatic · Art running until the task finishes.": "视频生成可能需要几分钟，请保持 Dreamatic · Art 运行直至任务结束。",
   "Videos saved": "已保存视频",
   "Submitting video": "正在提交视频",
   "Generating video": "正在生成视频",
   "Downloading video": "正在下载视频",
   "Waiting for video status": "等待视频状态",
-  "Cancelled": "已取消"
+  "Cancelled": "已取消",
+  "Cloud settings are managed in Administration": "云端系统配置请前往管理员后台维护",
+  "Total deadline per image request, including result download. Default 300000 ms (5 minutes); 600000 ms allows 10 minutes. Increasing this cannot resolve an unavailable provider. Timeouts require review before retrying.": "每张图片请求的总时限，包含结果下载。默认 300000 毫秒（5 分钟），600000 毫秒为 10 分钟。延长等待不能解决服务不可用，超时后仍须核查再重试。",
+  "Maximum idle time between image response body chunks, separate from the total image request deadline.": "图片响应数据块之间的最长空闲时间，与单张图片请求总时限分别控制。",
+  "Image save format": "图片保存格式",
+  "JPG quality": "JPG 质量",
+  "Applies to new images only. JPG reduces file size; transparent images remain PNG. Existing images are unchanged.": "仅用于新生成图片。JPG 可减小文件体积；透明图片保留 PNG，已有图片不变。",
+  "1–100, higher preserves more detail. Used only when saving JPG. Default 85.": "取值 1–100，越高保留细节越多。仅保存 JPG 时生效，默认 85。",
+  "jpg": "JPG",
+  "png": "PNG"
 }

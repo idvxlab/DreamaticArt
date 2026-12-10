@@ -16,8 +16,8 @@ test('project switches isolate live callbacks, completion, stop and delayed sess
   const api = `
     const runs = ['A','B','C'].map(id => ({id,title:'Project '+id,status:'draft',stages:{},activity:[],assetCount:0,documents:[],notes:[],agentSessions:[],...(id==='C'?{}:{sessionId:'session-'+id})}));
     const sessions = ['A','B'].map(id => ({id:'session-'+id,title:'Session '+id,projectId:id,running:false}));
-    const prompts = new Map(), creations = new Map(), stopped = [];
-    window.testApi = {prompts,creations,stopped,classify(id,classification){runs.find(run=>run.id===id).classification=classification;prompts.get('session-'+id).callback({type:'workflow_event',event:{type:'project_classified',classification}});},emit(id,text){prompts.get(id).callback({type:'event',event:{type:'message_update',assistantMessageEvent:{type:'text_delta',delta:text}}});},finish(id){sessions.find(s=>s.id===id).running=false;prompts.get(id).resolve();},finishCreation(id){const session={id:'session-'+id,projectId:id,title:'Session '+id,running:false};sessions.push(session);runs.find(run=>run.id===id).sessionId=session.id;creations.get(id)(session);}};
+    const prompts = new Map(), creations = new Map(), stopped = [];let completedProject;
+    window.testApi = {prompts,creations,stopped,complete(id){completedProject=id},classify(id,classification){runs.find(run=>run.id===id).classification=classification;prompts.get('session-'+id).callback({type:'workflow_event',event:{type:'project_classified',classification}});},emit(id,text){prompts.get(id).callback({type:'event',event:{type:'message_update',assistantMessageEvent:{type:'text_delta',delta:text}}});},finish(id){sessions.find(s=>s.id===id).running=false;prompts.get(id).resolve();},finishCreation(id){const session={id:'session-'+id,projectId:id,title:'Session '+id,running:false};sessions.push(session);runs.find(run=>run.id===id).sessionId=session.id;creations.get(id)(session);}};
     export async function listSessions(){return structuredClone(sessions)}
     export async function listRuns(){return structuredClone(runs)}
     export async function getRun(id){return structuredClone(runs.find(run=>run.id===id))}
@@ -29,7 +29,7 @@ test('project switches isolate live callbacks, completion, stop and delayed sess
     export function projectFileUrl(){return ""}
     export async function downloadPortfolio(){}
     export async function listRunAssets(){return []}
-    export async function getWorkflow(id){return [{id:'workflow-'+id,kind:'message',status:'completed',actor:'User',label:'Persisted '+id,at:new Date().toISOString()}]}
+    export async function getWorkflow(id){if(id===completedProject)return [{id:'completed-card',kind:'message',status:'completed',actor:'Dreamatic',label:'Project completion summary',stage:'completion',detail:'Project completed',artifactRefs:['runs/'+id+'/artifacts/00-gallery.html']}];return [{id:'workflow-'+id,kind:'message',status:'completed',actor:'User',label:'Persisted '+id,at:new Date().toISOString()}]}
     export function streamWorkflow(id,callback){callback({type:'snapshot',workflow:[]});return ()=>{}}
     export function streamPrompt(id,text,images,callback){sessions.find(s=>s.id===id).running=true;return new Promise(resolve=>prompts.set(id,{callback,resolve}))}
     export async function createSession(id){return new Promise(resolve=>creations.set(id,resolve))}
@@ -60,7 +60,6 @@ test('project switches isolate live callbacks, completion, stop and delayed sess
     export async function deleteRun(){}
     export async function getRuntimeConfig(){}
     export async function saveRuntimeConfig(){}
-    export async function openProjectAssets(){}
   `;
   const bundle = await build({root,configFile:false,logLevel:'silent',esbuild:{jsx:'automatic'},plugins:[{
     name:'project-switch-fixture', enforce:'pre',
@@ -142,4 +141,11 @@ test('project switches isolate live callbacks, completion, stop and delayed sess
   await page.locator('.composer textarea').fill('B remains selected');await page.locator('.composer .send').click();
   await page.waitForFunction(()=>window.testApi.prompts.get('session-B') && document.querySelector('.composer .send.is-stop'));
   assert.equal(await page.evaluate(()=>window.testApi.prompts.has('session-C')),false);
+  await page.evaluate(()=>{window.testApi.complete('B');window.testApi.finish('session-B');});
+  const completion=page.locator('.workflow-message-bubble').filter({hasText:'Project completed'});await completion.getByRole('button',{name:'View project',exact:true}).waitFor();
+  const pageCount=page.context().pages().length;
+  await completion.getByRole('button',{name:'View project',exact:true}).click();await page.getByRole('heading',{name:'No works to preview yet',exact:true}).waitFor();assert.equal(page.context().pages().length,pageCount);assert.equal(await completion.getByText('Download project',{exact:true}).count(),0);
+  await page.getByRole('button',{name:'Workbench',exact:true}).click();await page.getByRole('heading',{name:'No works to preview yet',exact:true}).waitFor({state:'detached'});
+  await completion.getByRole('button',{name:'Preview',exact:true}).click();await page.getByRole('heading',{name:'No works to preview yet',exact:true}).waitFor();assert.equal(page.context().pages().length,pageCount);
+
 });

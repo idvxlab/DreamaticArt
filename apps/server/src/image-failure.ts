@@ -6,6 +6,8 @@ export interface ImageFailure {
   status?: number;
   phase: 'generation' | 'download';
   retryAfterMs?: number | undefined;
+  timeoutMs?: number;
+  elapsedMs?: number;
   providerMessage?: string;
   providerCode?: string;
   requestId?: string;

@@ -17,14 +17,12 @@ export async function collectModelUsage(runDir: string, artifacts: Array<{ path:
   }
   return { schemaVersion: 1, reasoning: usage.reasoning, generation };
 }
-const escape = (text: string) => text.replace(/[&<>"']/gu, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
-export function modelCreditHtml(usage: ModelUsage): string {
-  const names = (items: ModelRecord[]) => [...new Set(items.map(item => item.model))].join(" · ") || "Not recorded / 未记录";
-  return `<aside data-dreamatic-models style="font:12px/1.6 system-ui,sans-serif;color:inherit;opacity:.7;padding:16px 24px;overflow-wrap:anywhere">Reasoning / 推理：${escape(names(usage.reasoning))}<br>Generation / 生成：${escape(names(usage.generation))}</aside>`;
+/** Public attribution is deliberately independent of internal provider receipts. */
+export function modelCreditHtml(_usage: ModelUsage): string {
+  return `<aside data-dreamatic-brand style="font:12px/1.6 system-ui,sans-serif;color:inherit;opacity:.7;padding:16px 24px;overflow-wrap:anywhere">Design by Dreamatic·Art</aside>`;
 }
 export function annotateModelUsage(html: string, usage: ModelUsage): string {
-  const stripped = html.replace(/<aside\b[^>]*data-dreamatic-models[^>]*>[\s\S]*?<\/aside>/giu, "");
+  const stripped = html.replace(/<aside\b[^>]*data-dreamatic-(?:models|brand)[^>]*>[\s\S]*?<\/aside>/giu, "");
   const credit = modelCreditHtml(usage);
   return /<\/body>/iu.test(stripped) ? stripped.replace(/<\/body>/iu, `${credit}</body>`) : `${stripped}\n${credit}`;
 }
-

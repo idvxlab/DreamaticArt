@@ -1,0 +1,31 @@
+[Unit]
+Description=DreamaticArt cloud workbench
+After=network.target dreamatic-site.service
+[Service]
+Type=simple
+User=dreamatic-art
+Group=dreamatic-art
+WorkingDirectory=/opt/dreamatic-art/current
+ExecStart=/opt/dreamatic-site/runtime/node/bin/node /opt/dreamatic-art/current/apps/server/dist/index.js
+Environment=NODE_ENV=production
+Environment=DREAMATIC_MODE=cloud
+Environment=HOST=127.0.0.1
+Environment=PORT=4310
+Environment=DREAMATIC_CONFIG_DIR=/opt/dreamatic-art/config
+Environment=DREAMATIC_WORKSPACE=/opt/dreamatic-art/data/workspace
+Environment=HOME=/opt/dreamatic-art/data
+Environment=XDG_CACHE_HOME=/opt/dreamatic-art/data/cache
+Environment=PI_CODING_AGENT_DIR=/opt/dreamatic-art/data/pi
+EnvironmentFile=/opt/dreamatic-art/service.env
+ReadWritePaths=/opt/dreamatic-art/data /opt/dreamatic-art/config
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=60
+KillSignal=SIGTERM
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+UMask=0077
+[Install]
+WantedBy=multi-user.target

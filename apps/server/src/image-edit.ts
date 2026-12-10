@@ -1,3 +1,4 @@
+import { encodeGeneratedImage } from './image-storage.js';
 import { imageEndpoints } from '@dreamatic/project-data/image-endpoints';
 import { imageActivityUsage, type EditActivityReporter } from './edit-activity.js';
 import { editCapabilities, planImageEdit, dimensionStatus, type EditSizeOptions } from './image-edit-plan.js';
@@ -99,13 +100,13 @@ Output geometry: generate at ${plan.requestSize}, preserving the base compositio
       throw error;
     } finally { release(); }
     signal.throwIfAborted();
-    const kind = imageBytesKind(result.bytes);
-    if (!kind) throw new Error('The image provider returned an invalid image. Try again or check the edit model in Settings.');
-    const outputDimensions = imageDimensions(result.bytes);
+    const encoded = await encodeGeneratedImage(result.bytes, env, signal);
+    const kind = encoded.extension;
+    const outputDimensions = imageDimensions(encoded.bytes);
     if (!outputDimensions) throw new Error('The image provider returned an invalid image with unreadable dimensions.');
     decision.dimensionStatus = dimensionStatus(outputDimensions, plan.targetDimensions);
     const id = randomUUID();
-    const saved = await storeProjectMedia(workspace, runId, `${files[base.baseImageIndex]!.title.replace(/\.[^.]+$/u, '')}-edit.${kind}`, result.bytes);
+    const saved = await storeProjectMedia(workspace, runId, `${files[base.baseImageIndex]!.title.replace(/\.[^.]+$/u, '')}-edit.${kind}`, encoded.bytes);
     const recordPath = join(recordFolder, `${id}.json`);
     try {
       await writeFile(recordPath, JSON.stringify({ version: 1, id, ...provenance, createdAt: new Date().toISOString(), sourceId: files[base.baseImageIndex]!.id, sourceName: files[base.baseImageIndex]!.title, sourceIds: files.map(file => file.id), outputId: saved.id, prompt: prompt.trim(), model: config.model, size: plan.requestSize, sizeMode: plan.targetDimensions.width === sourceDimensions[base.baseImageIndex]!.width && plan.targetDimensions.height === sourceDimensions[base.baseImageIndex]!.height ? 'preserve' : 'resize', ...decision, sourceDimensions, outputDimensions, executedPrompt: instruction, usage: result.usage }, null, 2), { flag: 'wx', mode: 0o600 });

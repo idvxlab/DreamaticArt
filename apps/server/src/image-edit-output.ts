@@ -1,3 +1,4 @@
+import { encodeGeneratedImage } from './image-storage.js';
 import sharp from 'sharp';
 import { readFile, writeFile, rm, realpath } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -19,10 +20,11 @@ export async function finalizeImageEdit(workspace: string, runId: string, editId
   const dimensions = imageDimensions(source.data);
   if (!dimensions) throw new Error('Could not read the generated image dimensions.');
   if (method === 'scale' && !['exact','same-ratio'].includes(dimensionStatus(dimensions,target))) throw new Error('Aspect ratios differ. Choose crop or padding instead of stretching.');
-  const bytes = await sharp(source.data,{limitInputPixels:40_000_000}).rotate().resize(target.width,target.height,{fit:method==='crop'?'cover':method==='pad'?'contain':'fill',position:'centre',background:{r:255,g:255,b:255,alpha:1}}).png().toBuffer();
+  const processed = await sharp(source.data,{limitInputPixels:40_000_000}).rotate().resize(target.width,target.height,{fit:method==='crop'?'cover':method==='pad'?'contain':'fill',position:'centre',background:{r:255,g:255,b:255,alpha:1}}).png().toBuffer();
+  const { bytes, extension } = await encodeGeneratedImage(processed);
   const actual = imageDimensions(bytes);
   if (actual?.width!==target.width || actual.height!==target.height) throw new Error('Processed image dimensions are incorrect');
-  const saved = await storeProjectMedia(workspace,runId,`edit-${method}.png`,bytes);
+  const saved = await storeProjectMedia(workspace,runId,`edit-${method}.${extension}`,bytes);
   const id = randomUUID(), path=join(folder,`${id}.json`);
   try { await writeFile(path,JSON.stringify({version:1,id,createdAt:new Date().toISOString(),parentEditId:editId,providerOutputId:receipt.outputId,outputId:saved.id,method,targetDimensions:target,outputDimensions:actual,upscaled:target.width>dimensions.width||target.height>dimensions.height},null,2),{flag:'wx',mode:0o600}); }
   catch(error) {await rm(path,{force:true});const output=await projectInputDirectory(workspace,runId,'user-assets');await rm(join(output,saved.title),{force:true});throw error;}

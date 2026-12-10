@@ -1,3 +1,4 @@
+import { beginGeneration, settleGeneration, failedGenerationState, markGenerationUncertain } from './cloud-policy.js';
 import { editProjectVideo } from './video-edit.js';
 import { videoSettings } from './video-config.js';
 import { createHash } from 'node:crypto';
@@ -28,6 +29,7 @@ export interface EditorTask extends EditorInput, Partial<ImageEditDecision> {
 }
 interface Journal { tasks: EditorTask[]; events: Array<{ at: string; task: EditorTask }> }
 const writes = new Map<string, Promise<unknown>>();
+const shutdownReason=Symbol('editor shutdown');
 const active = new Map<string, { controller: AbortController; done: Promise<void>; ready: Promise<EditorTask> }>();
 async function directory(workspace: string, runId: string) {
   return projectInputDirectory(workspace, runId, 'media-edits');
@@ -130,6 +132,7 @@ export async function submitEditorTask(workspace: string, runId: string, input: 
   active.set(key, { controller, done, ready });
   let task: EditorTask;
   let execute = false;
+  let ticket: ReturnType<typeof beginGeneration>;
   try {
     task = await transaction(workspace, runId, journal => {
       const existing = journal.tasks.find(task => task.id === input.id);
@@ -137,12 +140,14 @@ export async function submitEditorTask(workspace: string, runId: string, input: 
         if (JSON.stringify([existing.sizeOptions, existing.prompt.trim(), existing.inputIds, existing.promptNodeId, (existing.originalPrompt ?? existing.prompt).trim(), existing.inputOrdinals ?? existing.inputIds.map((_, index) => index + 1)]) !== JSON.stringify([input.sizeOptions, input.prompt.trim(), input.inputIds, input.promptNodeId, (input.originalPrompt ?? input.prompt).trim(), input.inputOrdinals ?? input.inputIds.map((_, index) => index + 1)])) throw new Error('Task id already belongs to a different edit.');
         if (!retry || !['failed', 'cancelled', 'interrupted'].includes(existing.status)) return structuredClone(existing);
       }
+      ticket = beginGeneration('editor',runId,input.id,{inputIds:input.inputIds,prompt:input.prompt,sizeOptions:input.sizeOptions});
+      if(ticket?.replay) { if(existing)return structuredClone(existing); throw new Error('Operation requires recovery'); }
       const config = imageEditSettings(env);
       const next: EditorTask = { activity: existing?.activity ?? [], id: input.id, source: input.source, ...(input.sizeOptions ? {sizeOptions: input.sizeOptions} : {}), originalPrompt: input.originalPrompt ?? input.prompt, upstreamTaskIds: journal.tasks.filter(task => task.output && input.inputIds.includes(task.output.id)).map(task => task.id), inputIds: [...input.inputIds], ...(input.inputOrdinals ? { inputOrdinals: [...input.inputOrdinals] } : {}), ...(input.promptNodeId ? { promptNodeId: input.promptNodeId } : {}), ...(input.upstream ? { upstream: structuredClone(input.upstream) } : {}), prompt: input.prompt.trim(), status: 'submitted', attempt: (existing?.attempt ?? 0) + 1, createdAt: existing?.createdAt ?? new Date().toISOString(), model: config.model };
       execute = true; record(journal, next); return structuredClone(next);
     });
     readyResolve(task);
-  } catch (error) { readyReject(error); active.delete(key); finish(); throw error; }
+  } catch (error) { settleGeneration(ticket,'failed'); readyReject(error); active.delete(key); finish(); throw error; }
   if (!execute) { active.delete(key); finish(); return task; }
   void (async () => {
     const activity = editActivityLog(task.attempt, () => {
@@ -167,11 +172,12 @@ export async function submitEditorTask(workspace: string, runId: string, input: 
       const decision=output as Partial<ImageEditDecision>;
       task = { ...task, ...(decision.targetDimensions ? {targetDimensions:decision.targetDimensions} : {}), ...(decision.requestSize ? {requestSize:decision.requestSize} : {}), ...(decision.dimensionStatus ? {dimensionStatus:decision.dimensionStatus} : {}), status: 'succeeded', output, outputDimensions: output.outputDimensions, outputAvailable: true, model: output.model, size: output.editSize, recordId: output.editId, completedAt: new Date().toISOString() };
     } catch (error) {
-      task = { ...task, status: controller.signal.aborted ? 'cancelled' : 'failed', completedAt: new Date().toISOString(), error: error instanceof Error ? error.message : String(error) };
+      if(failedGenerationState(error)==='review')markGenerationUncertain();
+      task = { ...task, status: controller.signal.reason===shutdownReason ? 'interrupted' : controller.signal.aborted ? 'cancelled' : 'failed', completedAt: new Date().toISOString(), error: error instanceof Error ? error.message : String(error) };
     }
     try { await activity.finish(task.status === 'succeeded' ? 'succeeded' : task.status === 'cancelled' ? 'cancelled' : 'failed'); }
     catch (error) { console.error('Editor history needs repair', error instanceof Error ? error.message : 'storage failure'); }
-    finally { active.delete(key); finish(); }
+    finally { settleGeneration(ticket,task.status === 'succeeded' ? 'succeeded' : task.status === 'interrupted' ? 'review' : 'failed'); active.delete(key); finish(); }
   })();
   return task;
 }
@@ -200,3 +206,5 @@ export async function recordEditorPlanningFailure(workspace: string, runId: stri
 }
 
 export function editorTasksInProgress(): boolean { return active.size > 0 || writes.size > 0; }
+
+export async function stopEditorTasks(){const tasks=[...active.values()];for(const task of tasks)task.controller.abort(shutdownReason);await Promise.allSettled(tasks.map(task=>task.done));}

@@ -32,7 +32,7 @@ async function fixture(t, mode) {
   await writeFile(join(run,'bus.jsonl'),JSON.stringify({type:'build_done',commitReceipt:{files:receipt}})+'\n');
   return {workspace,runId,run,entry,outputs};
 }
-for (const mode of ['html','gallery']) test(`${mode} download ZIP includes complete source/resources and keeps approved output intact`, async (t) => {
+for (const mode of ['html','gallery']) test(`${mode} download ZIP includes complete source/resources and brands snapshots while preserving approved sources`, async (t) => {
   const f = await fixture(t, mode);
   await writeFile(join(f.run,'media-names.json'),JSON.stringify({'artifacts/home/image.jpg':'Hero'}));
   const archive = await prepareProjectExport(f.workspace,f.runId); t.after(archive.cleanup);
@@ -41,7 +41,8 @@ for (const mode of ['html','gallery']) test(`${mode} download ZIP includes compl
   for (const path of [f.entry,'artifacts/home/style.css','artifacts/home/app.js','artifacts/home/image.jpg','plan/html/home/index.html','context/design.json','research/findings.md','review/design-review.md','brief.json','media-names.json','index.html','package-manifest.json']) assert.ok(list.includes(`${f.runId}/${path}`),path);
   assert.doesNotMatch(list,/sessions|history|bus\.jsonl/);
   for (const [path,bytes] of Object.entries(f.outputs)) {
-    assert.equal((await exec('unzip',['-p',archive.path,`${f.runId}/${path}`])).stdout,bytes);
+    const exported=(await exec('unzip',['-p',archive.path,`${f.runId}/${path}`])).stdout;
+    if(path===f.entry){assert.ok(exported.startsWith(bytes));assert.match(exported,/Design by Dreamatic·Art/)}else assert.equal(exported,bytes);
     assert.equal(await readFile(join(f.run,path),'utf8'),bytes);
   }
   const manifest=JSON.parse((await exec('unzip',['-p',archive.path,`${f.runId}/package-manifest.json`])).stdout);
@@ -81,12 +82,12 @@ test('export preserves model records and opens the attributed wrapper without ch
  const f=await fixture(t,'html');
  const models={schemaVersion:1,reasoning:[{model:'reason-export',provider:'fixture',role:'designer'}],generation:[]};
  const wrapper='artifacts/00-model-preview.html';const manifest={schemaVersion:2,presentation:{mode:'html',entry:f.entry},modelPreviewEntry:wrapper,modelUsage:models};
- const changed={'artifacts/artifact-manifest.json':JSON.stringify(manifest),[wrapper]:'<iframe src="home/index.html"></iframe><small>reason-export</small>','artifacts/model-usage.json':JSON.stringify(models),'plan/model-usage.json':JSON.stringify(models)};
+ const changed={'artifacts/artifact-manifest.json':JSON.stringify(manifest),[wrapper]:'<iframe src="home/index.html"></iframe><aside data-dreamatic-models>reason-export</aside>','artifacts/model-usage.json':JSON.stringify(models),'plan/model-usage.json':JSON.stringify(models)};
  for(const [path,bytes] of Object.entries(changed))await writeFile(join(f.run,path),bytes);
  const receipt=Object.fromEntries(Object.entries({...f.outputs,...changed}).map(([path,bytes])=>[path,createHash('sha256').update(bytes).digest('hex')]));await writeFile(join(f.run,'bus.jsonl'),JSON.stringify({type:'build_done',commitReceipt:{files:receipt}})+'\n');
  const archive=await prepareProjectExport(f.workspace,f.runId);t.after(()=>archive.cleanup());
  const get=async path=>(await exec('unzip',['-p',archive.path,`${f.runId}/${path}`])).stdout;
- assert.match(await get('index.html'),/artifacts\/00-model-preview.html/);assert.deepEqual(JSON.parse(await get('plan/model-usage.json')),models);assert.equal(await get(f.entry),f.outputs[f.entry]);
+ assert.match(await get('index.html'),/artifacts\/00-model-preview.html/);assert.deepEqual(JSON.parse(await get('plan/model-usage.json')),models);assert.match(await get(f.entry),/Design by Dreamatic·Art/);assert.match(await get(wrapper),/Design by Dreamatic·Art/);assert.doesNotMatch(await get(wrapper),/reason-export/);assert.equal(await readFile(join(f.run,f.entry),'utf8'),f.outputs[f.entry]);
 });
 
 test('export omits Finder metadata and private hidden files from public project folders',async t=>{

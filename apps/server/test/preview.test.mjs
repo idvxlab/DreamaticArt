@@ -108,3 +108,28 @@ test('isolated HTML preview permits an explicit local document download while re
     const child=page.frames().find(frame=>frame.url()===preview.url);assert.equal(await child.evaluate(()=>{try{document.cookie;return false;}catch{return true;}}),true);
   }finally{await browser?.close();await service.close();await rm(workspace,{recursive:true,force:true});}
 });
+
+
+test('cloud preview keeps authenticated resources interactive while sandboxing API access',async t=>{
+ const executablePath=await browserExecutable();if(!executablePath){t.skip('Chromium unavailable');return;}
+ const {createServer}=await import('node:https'),{chromium}=await import('playwright-core');
+ const workspace=await mkdtemp(join(tmpdir(),'dreamatic-cloud-preview-')),service=new PreviewService(workspace,true);let browser,server;
+ try{
+  await fixture(workspace);const preview=await service.open('demo');assert.ok(preview.url.startsWith('/cloud-preview/'));
+  let apiRequests=0;
+  const {execFileSync}=await import('node:child_process');
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-keyout',join(workspace,'test.key'),'-out',join(workspace,'test.crt')],{stdio:'ignore'});
+  server=createServer({key:await readFile(join(workspace,'test.key')),cert:await readFile(join(workspace,'test.crt'))},(req,res)=>{if(req.url==='/'){res.setHeader('Content-Type','text/html');res.end(`<iframe sandbox="allow-scripts allow-downloads" src="${preview.url}"></iframe>`);return;}
+   if(req.url.startsWith('/api/')){apiRequests++;res.end('{}');return;}
+   if(!req.headers.cookie?.includes('preview=limited')){res.writeHead(401);res.end();return;}
+   void service.serve(req,res);
+  });await new Promise(done=>server.listen(0,'127.0.0.1',done));
+  const origin=`https://127.0.0.1:${server.address().port}`;
+  browser=await chromium.launch({executablePath,headless:true});const context=await browser.newContext({ignoreHTTPSErrors:true});
+  await context.addCookies([{name:'preview',value:'limited',url:origin+preview.url,httpOnly:true,secure:true,sameSite:'None'}]);const page=await context.newPage();await page.goto(origin);
+  const frame=page.frameLocator('iframe');await frame.getByRole('button',{name:'Turn on'}).click({timeout:5000});await frame.getByText('On',{exact:true}).waitFor({timeout:5000});
+  const embedded=page.frames().find(frame=>frame.url().includes('/cloud-preview/'));
+  const blocked=await embedded.evaluate(async()=>{try{await fetch('/api/admin/users',{credentials:'include'});return false;}catch{return true;}});
+  assert.equal(blocked,true);assert.equal(apiRequests,0);
+ }finally{await browser?.close();server?.closeAllConnections();server?.close();await service.close();await rm(workspace,{recursive:true,force:true});}
+});
