@@ -62,15 +62,15 @@ test('HTML UX deliveries cannot publish, including mixed projects with a gallery
  assert.equal((await publicationStatus(f.workspace,'project-test','https://www.dreamatic.art')).mayExist,false);
 });
 
-test('local packaging failures do not imply publication and legacy identities are checked against the website',async t=>{
+test('local packaging failures do not imply publication and uncertain identities are not inferred from public lists',async t=>{
  const f=await fixture(t),original=globalThis.fetch;t.after(()=>{globalThis.fetch=original});
  await writeFile(join(f.run,'run-state.json'),'{"stages":{"build":"pending"}}');
  await assert.rejects(publishProject(f.workspace,'project-test',{confirmed:true},'https://www.dreamatic.art'),/completed build/);
  assert.equal((await publicationStatus(f.workspace,'project-test','https://www.dreamatic.art')).mayExist,false);
  const ledgerPath=join(f.run,'.performance/publications.json'),ledger=JSON.parse(await readFile(ledgerPath,'utf8'));delete ledger['https://www.dreamatic.art'].deliveryAttempted;await writeFile(ledgerPath,JSON.stringify(ledger));
- globalThis.fetch=async url=>{assert.equal(String(url),'https://www.dreamatic.art/api/gallery');return new Response(JSON.stringify({projects:[{id:'published-another-project'}]}),{status:200})};
- assert.equal((await publicationStatus(f.workspace,'project-test','https://www.dreamatic.art')).mayExist,false);
- assert.equal(JSON.parse(await readFile(ledgerPath,'utf8'))['https://www.dreamatic.art'].deliveryAttempted,false);
+ globalThis.fetch=async()=>assert.fail('Public list membership must not determine private submission state');
+ assert.equal((await publicationStatus(f.workspace,'project-test','https://www.dreamatic.art')).mayExist,true);
+ assert.equal(JSON.parse(await readFile(ledgerPath,'utf8'))['https://www.dreamatic.art'].deliveryAttempted,undefined);
 });
 
 test('publication fills missing historical model groups from current configuration only in the ZIP snapshot',async t=>{
@@ -95,11 +95,11 @@ test('legacy projects without any models receive current default and Agent overr
  await publishProject(f.workspace,'project-test',{confirmed:true},'https://www.dreamatic.art',{DREAMATIC_MODEL:'reason-current',DREAMATIC_MODEL_DESIGNER:'designer-current',DREAMATIC_IMAGE_MODEL:'image-current'});
 });
 
-test('manual website deletion clears stale successful or uncertain publication status',async t=>{
+test('authenticated deletion status preserves the tombstone instead of treating publication as never submitted',async t=>{
  const f=await fixture(t),original=globalThis.fetch;t.after(()=>{globalThis.fetch=original});const dir=join(f.run,'.performance');await mkdir(dir,{recursive:true});const file=join(dir,'publications.json');
  for(const receipt of [undefined,{projectId:'published-old',previewUrl:'https://www.dreamatic.art/gallery-assets/old/a.html',galleryUrl:'https://www.dreamatic.art/#gallery'}]){
  await writeFile(file,JSON.stringify({'https://www.dreamatic.art':{publicationId:randomUUID(),updateToken:'a'.repeat(64),deliveryAttempted:true,...(receipt?{receipt,publishedAt:'2026-01-01'}:{})}}));
- globalThis.fetch=async()=>new Response(JSON.stringify({projects:[]}),{status:200});const status=await publicationStatus(f.workspace,'project-test','https://www.dreamatic.art');assert.equal(status.published,false);assert.equal(status.mayExist,false);assert.equal(status.receipt,undefined);
+ globalThis.fetch=async url=>{assert.match(String(url),/\/api\/gallery\/submissions\/published-/);return new Response(JSON.stringify({projectId:new URL(url).pathname.split('/').at(-1),status:'deleted',publicState:'deleted',reason:'Removed',submissions:[]}),{status:200})};const status=await publicationStatus(f.workspace,'project-test','https://www.dreamatic.art',{cookie:'test'});assert.equal(status.published,false);assert.equal(status.mayExist,true);assert.equal(status.receipt.publicState,'deleted');
  }
 });
 test('rate-limit rejection does not mark a new project as possibly published',async t=>{
@@ -172,4 +172,34 @@ test('cloud publication uses the server identity, excludes private fields and re
  await assert.rejects(publishProject(f.workspace,'project-test',{confirmed:true},'https://www.dreamatic.art',config),/signed-in user/);
  globalThis.fetch=async(_url,init)=>{calls++;assert.equal(init.headers.Cookie,identity.cookie);assert.equal(init.headers['X-Art-Service-Token'],'service-test-secret');const zip=join(f.workspace,'cloud.zip');await writeFile(zip,Buffer.from(await new Response(init.body).arrayBuffer()));const meta=JSON.parse((await exec('unzip',['-p',zip,'project-test/publication.json'])).stdout);assert.deepEqual(meta.creator,{name:'Verified Artist',affiliation:'',website:'https://artist.example/'});assert.equal(JSON.stringify(meta).includes(identity.user.email),false);return new Response(JSON.stringify({projectId:'published-test',previewUrl:'/gallery-assets/published-test/artifacts/home/index.html',galleryUrl:'/#gallery'}),{status:201})};
  await publishProject(f.workspace,'project-test',{confirmed:true,creator:{name:'Forged Artist',website:'https://forged.example/'}},'https://www.dreamatic.art',config,identity);assert.equal(calls,1);
+});
+
+
+test('moderated receipts remain private until authenticated approval and deleted identities require explicit renewal',async t=>{
+ const f=await fixture(t),original=globalThis.fetch;t.after(()=>{globalThis.fetch=original});let state='pending',publicState='unpublished';const ids=[];
+ const identity={user:{id:'alice',name:'Alice',email:'alice@example.invalid'},cookie:'test-cookie'},config={DREAMATIC_MODE:'cloud',DREAMATIC_PUBLIC_ORIGIN:'https://www.dreamatic.art',DREAMATIC_AUTH_SERVICE_TOKEN:'test-service-token'};
+ globalThis.fetch=async(url,init)=>{if(init?.method==='POST'){await new Response(init.body).arrayBuffer();ids.push(init.headers['X-Dreamatic-Publication-Id']);return new Response(JSON.stringify({projectId:'published-'+ids.at(-1),submissionId:'submission',status:'pending',publicState:'unpublished'}),{status:201})}return new Response(JSON.stringify({projectId:'published-'+ids.at(-1),status:state,publicState,submissions:[]}),{status:200})};
+ const receipt=await publishProject(f.workspace,'project-test',{confirmed:true},'https://www.dreamatic.art',config,identity);assert.equal(receipt.status,'pending');assert.equal(receipt.previewUrl,undefined);
+ assert.equal((await publicationStatus(f.workspace,'project-test','https://www.dreamatic.art',identity)).published,false);
+ state='approved';publicState='published';assert.equal((await publicationStatus(f.workspace,'project-test','https://www.dreamatic.art',identity)).published,true);
+ state='deleted';publicState='deleted';await publicationStatus(f.workspace,'project-test','https://www.dreamatic.art',identity);
+ await assert.rejects(publishProject(f.workspace,'project-test',{confirmed:true,overwriteConfirmed:true},'https://www.dreamatic.art',config,identity),/new publication identity/);
+ await publishProject(f.workspace,'project-test',{confirmed:true,overwriteConfirmed:true,newPublicationConfirmed:true},'https://www.dreamatic.art',config,identity);assert.notEqual(ids[0],ids[1]);
+});
+
+test('approved share links survive status refresh and distinguish pending updates from the public version',async t=>{
+ const f=await fixture(t),original=globalThis.fetch;t.after(()=>globalThis.fetch=original);
+ const site='https://www.dreamatic.art',publicationId=randomUUID(),id='published-'+publicationId,file=join(f.run,'.performance/publications.json');await mkdir(dirname(file),{recursive:true});
+ await writeFile(file,JSON.stringify({[site]:{publicationId,updateToken:'private-token',versionId:'version-one',receipt:{projectId:id,submissionId:'one',status:'pending',publicState:'unpublished'}}}));
+ let response={projectId:id,submissionId:'one',approvedSubmissionId:'one',pendingSubmissionId:null,status:'approved',publicState:'published',previewUrl:`/gallery-assets/${id}/artifacts/index.html`,submissions:[]};
+ globalThis.fetch=async()=>new Response(JSON.stringify(response));const identity={cookie:'mock-only'};
+ let status=await publicationStatus(f.workspace,'project-test',site,identity);assert.equal(status.published,true);assert.equal(status.receipt.previewUrl,site+response.previewUrl);assert.equal(status.publishedVersionId,'version-one');
+ status=await publicationStatus(f.workspace,'project-test',site,identity);assert.equal(status.receipt.previewUrl,site+response.previewUrl);
+ const saved=JSON.parse(await readFile(file,'utf8'));saved[site].versionId='version-two';saved[site].receipt={projectId:id,submissionId:'two',status:'pending',publicState:'published'};await writeFile(file,JSON.stringify(saved));
+ response={...response,submissionId:'two',pendingSubmissionId:'two',status:'pending'};
+ status=await publicationStatus(f.workspace,'project-test',site,identity);assert.equal(status.published,true);assert.equal(status.versionId,'version-two');assert.equal(status.publishedVersionId,'version-one');
+ response={...response,status:'approved',approvedSubmissionId:'two',pendingSubmissionId:null};status=await publicationStatus(f.workspace,'project-test',site,identity);assert.equal(status.publishedVersionId,'version-two');
+ response={...response,publicState:'blocked'};status=await publicationStatus(f.workspace,'project-test',site,identity);assert.equal(status.published,false);assert.equal(status.receipt.previewUrl,undefined);
+ response={...response,publicState:'published',previewUrl:'https://evil.example/design'};status=await publicationStatus(f.workspace,'project-test',site,identity);assert.equal(status.receipt.previewUrl,undefined);
+ response={...response,previewUrl:`/gallery-assets/${id}/../another/artifacts/index.html`};status=await publicationStatus(f.workspace,'project-test',site,identity);assert.equal(status.receipt.previewUrl,undefined);
 });

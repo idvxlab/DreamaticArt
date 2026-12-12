@@ -394,10 +394,12 @@ const agentSessionCache = new Map<string, AgentSessionCacheEntry>();
 async function indexAgentSession(path: string, agent: string): Promise<AgentSessionView> {
   const info = await stat(path);
   const cached = agentSessionCache.get(path);
-  if (cached?.mtimeMs === info.mtimeMs) return cached.session;
+  if (cached?.mtimeMs === info.mtimeMs) {
+    agentSessionCache.delete(path); agentSessionCache.set(path, cached);
+    return cached.session;
+  }
 
   const jsonl = await indexedJsonl(path);
-  const source = jsonl.source;
   const actions = new Map<string, AgentActionView>();
   const tasks: string[] = [];
   const assistantOutputs: string[] = [];
@@ -486,7 +488,9 @@ async function indexAgentSession(path: string, agent: string): Promise<AgentSess
     actions: [...actions.values()].slice(-60),
     errors: [...new Set(errors)].slice(-8),
   };
+  agentSessionCache.delete(path);
   agentSessionCache.set(path, { mtimeMs: info.mtimeMs, session });
+  while (agentSessionCache.size > 256) agentSessionCache.delete(agentSessionCache.keys().next().value!);
   return session;
 }
 
@@ -561,7 +565,9 @@ async function indexSessionFile(path: string, label: "CLI task" | "Design brief"
     }
   }
   const indexed: SessionFileIndex = { mtimeMs: info.mtimeMs, source, canonicalRunIds, activity, ...(sessionId ? { sessionId } : {}) };
+  sessionFileCache.delete(path);
   sessionFileCache.set(path, indexed);
+  while (sessionFileCache.size > 256) sessionFileCache.delete(sessionFileCache.keys().next().value!);
   return indexed;
 }
 
@@ -648,7 +654,19 @@ async function showcasePath(runDir: string, manifest?: Record<string, unknown>):
   return undefined;
 }
 
+const pendingRunInventories = new Map<string, Promise<RunView[]>>();
+/** Coalesce overlapping reads only; never retain a result across completed requests. */
 export async function runInventory(workspaceDir: string, options: { summary?: boolean; runId?: string } = {}): Promise<RunView[]> {
+  const key = JSON.stringify([workspaceDir, Boolean(options.summary), options.runId ?? null]);
+  const pending = pendingRunInventories.get(key);
+  if (pending) return pending;
+  const task = readRunInventory(workspaceDir, options);
+  pendingRunInventories.set(key, task);
+  try { return await task; }
+  finally { if (pendingRunInventories.get(key) === task) pendingRunInventories.delete(key); }
+}
+
+async function readRunInventory(workspaceDir: string, options: { summary?: boolean; runId?: string }): Promise<RunView[]> {
   const runsDir = join(workspaceDir, "runs");
   const runs: RunView[] = [];
   for (const entry of await readdir(runsDir, { withFileTypes: true }).catch(() => [])) {
@@ -660,7 +678,7 @@ export async function runInventory(workspaceDir: string, options: { summary?: bo
     const scope = record(brief.resolvedScope);
     const files = await walk(runDir);
     const resourceCopies = await pageResourceCopies(runDir), existingFiles = new Set(files);
-    const documents = files
+    const documents = options.summary ? [] : files
       .filter((path) => {
         const runPath = relative(runDir, path).replaceAll("\\", "/");
         return !runPath.startsWith("final/") && !runPath.startsWith(".performance/") && !/\.(page-cache|acquisition-budget)\.json$/u.test(path) && /\.(md|json)$/i.test(path) && !/[\\/](brief|run-state|project-display)\.json$/i.test(path);

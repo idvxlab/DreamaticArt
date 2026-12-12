@@ -4,7 +4,6 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createDreamaticAgent } from './agent-session.js';
 import { plannedWorks } from './design-videos.js';
-import { plannedImages } from './design-images.js';
 import type { EditActivityReporter } from './edit-activity.js';
 import { promptSolutionModel } from './solution-model.js';
 import { createBuilderTextReadTool, createShowcaseTools, normalizeShowcaseHtml, resolveShowcaseImages, validateShowcaseHtml, validateVersionShowcaseResources, showcaseImageSource, validateShowcaseDirection, type ShowcaseDirection, type GeneratedShowcaseImage } from './showcase.js';

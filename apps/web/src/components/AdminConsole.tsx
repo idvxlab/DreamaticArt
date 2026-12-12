@@ -1,45 +1,56 @@
+import { canAdmin, roleName } from '../admin-permissions';
+import { AdminRoleDialog } from './AdminRoleDialog';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowDown, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, ClipboardList, Clock3, LoaderCircle, Pause, Play, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Users, X } from 'lucide-react';
+import { ArrowDown, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, ClipboardList, Clock3, LoaderCircle, Pause, Play, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Users, Image, X } from 'lucide-react';
 import type { CloudAccount } from '../cloud-client';
 import { cloudRequest } from '../cloud-api';
 import { useI18n } from '../i18n';
+import { GalleryManager } from './GalleryManager';
 import { AdminModelSettings } from './AdminModelSettings';
 
-type View = 'config' | 'users' | 'recovery' | 'audit';
+type View = 'gallery' | 'config' | 'users' | 'recovery' | 'audit';
 type Operation = { id: string; user_id: string; project: string; kind: string; state: string; updated: number; images?: { saved: number; missing: number } };
 type AuditEntry = { id: number; actor: string; action: string; target: string; before_value: string; after_value: string; reason: string; at: number };
 type Action = { type: 'quota'; user: CloudAccount } | { type: 'status'; user: CloudAccount } | { type: 'resolve'; operation: Operation; result: 'succeeded' | 'failed' | 'waiting' };
 const VIEWS: Array<{ id: View; zh: string; en: string; icon: typeof Users }> = [
   { id: 'config', zh: '模型服务配置', en: 'Model services', icon: SlidersHorizontal },
+  { id: 'gallery', zh: '公开项目管理', en: 'Public project management', icon: Image },
   { id: 'users', zh: '用户与额度', en: 'Users & allowances', icon: Users },
   { id: 'recovery', zh: '任务核查', en: 'Task recovery', icon: Clock3 },
   { id: 'audit', zh: '审计记录', en: 'Audit history', icon: ClipboardList },
 ];
 const DESCRIPTIONS: Record<View, [string, string]> = {
+  gallery: ['审核发布、管理公开展示及物理删除官网作品。', 'Review submissions, manage public visibility and remove website publications.'],
   config: ['管理共享模型连接、API 密钥与生成参数。', 'Manage shared model connections, API keys and generation settings.'],
   users: ['查看使用情况，调整每位用户的生成次数。', 'Review usage and manage each user’s generation allowance.'],
   recovery: ['核实不确定任务的结果，安全结算预占额度。', 'Verify uncertain results and resolve their reserved allowance.'],
   audit: ['追踪系统配置、额度与账号状态的变更。', 'Track configuration, allowance and account status changes.'],
 };
 
-export function AdminConsole({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) {
+export function AdminConsole({ account, onDirtyChange }: { account: CloudAccount; onDirtyChange: (dirty: boolean) => void }) {
   const { language } = useI18n();
   const text = (zh: string, en: string) => language === 'zh' ? zh : en;
-  const [view, setView] = useState<View>('config');
+  const configure = canAdmin(account,'system.configure'), manageRoles = canAdmin(account,'roles.manage');
+  const [roleDialog,setRoleDialog]=useState<{user?:CloudAccount}>(),[roleFilter,setRoleFilter]=useState('');
+  const [view, setView] = useState<View>(configure?'config':'gallery');
+  const visibleViews=VIEWS.filter(item=>item.id!=='config'||configure);
+  useEffect(()=>{if(view==='config'&&!configure){setView('gallery');onDirtyChange(false)}},[view,configure,onDirtyChange]);
+  useEffect(()=>{if(!manageRoles)setRoleDialog(undefined)},[manageRoles]);
   const [users, setUsers] = useState<CloudAccount[]>([]), [audit, setAudit] = useState<AuditEntry[]>([]), [operations, setOperations] = useState<Operation[]>([]);
   const [search, setSearch] = useState(''), [offset, setOffset] = useState(0), [loading, setLoading] = useState(false);
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [action, setAction] = useState<Action>();
   const [revision, setRevision] = useState(0);
+  useEffect(()=>{setAction(undefined)},[account.role,account.role_revision]);
   const pageSize = view === 'users' ? 50 : 100;
   const active = VIEWS.find(item => item.id === view)!;
   const ActiveIcon = active.icon;
 
   useEffect(() => {
-    if (view === 'config') return;
+    if (view === 'config' || view === 'gallery') return;
     const controller = new AbortController();
     setLoading(true); setError('');
     const timer = setTimeout(() => {
-      const path = view === 'users' ? `/api/admin/users?search=${encodeURIComponent(search)}&offset=${offset}` : view === 'audit' ? `/api/admin/audit?offset=${offset}` : '/api/admin/operations';
+      const path = view === 'users' ? `/api/admin/users?search=${encodeURIComponent(search)}&offset=${offset}&role=${roleFilter}` : view === 'audit' ? `/api/admin/audit?offset=${offset}` : '/api/admin/operations';
       void cloudRequest<CloudAccount[] | AuditEntry[] | Operation[]>(path, undefined, { signal: controller.signal }).then(data => {
         if (view === 'users') setUsers(data as CloudAccount[]);
         else if (view === 'audit') setAudit(data as AuditEntry[]);
@@ -48,7 +59,7 @@ export function AdminConsole({ onDirtyChange }: { onDirtyChange: (dirty: boolean
         .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     }, view === 'users' && search ? 180 : 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [view, search, offset, revision]);
+  }, [view, search, offset, revision, roleFilter]);
 
   function navigate(next: View) { setView(next); setOffset(0); setNotice(''); setError(''); }
   const closeAction = useCallback(() => setAction(undefined), []);
@@ -66,31 +77,33 @@ export function AdminConsole({ onDirtyChange }: { onDirtyChange: (dirty: boolean
   }
   function userActions(user: CloudAccount) {
     return <div className="admin-user-actions">
-      <button type="button" className="admin-button" onClick={() => setAction({ type: 'quota', user })}><SlidersHorizontal size={13}/>{text('调整额度', 'Adjust allowance')}</button>
-      <button type="button" className="admin-icon-button" onClick={() => setAction({ type: 'status', user })} title={user.paused ? text('恢复使用', 'Resume') : text('暂停生成', 'Pause generation')} aria-label={user.paused ? text('恢复使用', 'Resume') : text('暂停生成', 'Pause generation')}>{user.paused ? <Play size={14}/> : <Pause size={14}/>}</button>
+      {manageRoles&&user.role!=='super_admin'&&<button type="button" className="admin-button" onClick={()=>setRoleDialog({user})}><ShieldCheck size={13}/>{user.role==='admin'?text('撤销管理员','Revoke admin'):text('设为管理员','Make admin')}</button>}
+      <button type="button" className="admin-button" disabled={account.role!=='super_admin'&&user.role!=='user'} onClick={() => setAction({ type: 'quota', user })}><SlidersHorizontal size={13}/>{text('调整额度', 'Adjust allowance')}</button>
+      <button type="button" className="admin-icon-button" disabled={user.role==='super_admin'||account.role!=='super_admin'&&user.role!=='user'} onClick={() => setAction({ type: 'status', user })} title={user.paused ? text('恢复使用', 'Resume') : text('暂停生成', 'Pause generation')} aria-label={user.paused ? text('恢复使用', 'Resume') : text('暂停生成', 'Pause generation')}>{user.paused ? <Play size={14}/> : <Pause size={14}/>}</button>
     </div>;
   }
   function userStatus(user: CloudAccount) { return <span className={`admin-badge${user.paused ? ' is-muted' : ' is-success'}`}><span/>{user.paused ? text('已暂停', 'Paused') : text('正常', 'Active')}</span>; }
   function empty(title: string, description: string, Icon = Users) { return <div className="admin-empty"><div><Icon size={21}/></div><strong>{title}</strong><p>{description}</p></div>; }
   function actionLabel(value: string) {
-    const labels: Record<string, [string, string]> = { config: ['修改配置', 'Configuration'], quota: ['调整额度', 'Allowance'], paused: ['账号状态', 'Account status'], resolve: ['任务核查', 'Task review'], admin: ['管理员授权', 'Administrator access'], reserve: ['预占额度', 'Reservation'], settle: ['任务结算', 'Settlement'], 'connection-test': ['连接检测', 'Connection check'] };
+    const labels: Record<string, [string, string]> = { role: ['角色授权','Role change'], super_admin: ['超级管理员变更','Super administrator change'], 'role-migration':['角色迁移','Role migration'], config: ['修改配置', 'Configuration'], quota: ['调整额度', 'Allowance'], paused: ['账号状态', 'Account status'], resolve: ['任务核查', 'Task review'], admin: ['管理员授权', 'Administrator access'], reserve: ['预占额度', 'Reservation'], settle: ['任务结算', 'Settlement'], 'connection-test': ['连接检测', 'Connection check'] };
     return labels[value]?.[language === 'zh' ? 0 : 1] ?? value;
   }
   function formatValue(value: string) { try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; } }
   const reviewing = operations.filter(operation => operation.state === 'review');
 
-  return <main className="cloud-admin">
+  return <main className={`cloud-admin${view==='gallery'?' cloud-admin--gallery':''}`}>
     <aside className="admin-rail" aria-label={text('管理导航', 'Administration navigation')}>
       <div className="admin-rail-heading"><div><ShieldCheck size={18}/></div><span><strong>{text('管理中心', 'Administration')}</strong><small>Dreamatic · Art</small></span></div>
-      <nav>{VIEWS.map(item => <button type="button" key={item.id} aria-current={view === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><item.icon size={16}/><span>{text(item.zh, item.en)}</span><ChevronRight size={13}/></button>)}</nav>
+      <nav>{visibleViews.map(item => <button type="button" key={item.id} aria-current={view === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}><item.icon size={16}/><span>{text(item.zh, item.en)}</span><ChevronRight size={13}/></button>)}</nav>
       <div className="admin-rail-footer"><ShieldCheck size={14}/><span>{text('仅管理员可访问', 'Administrator access only')}</span></div>
     </aside>
     <div className="admin-main"><div className="admin-page">
       <header className="admin-page-heading"><div><h1>{text(active.zh, active.en)}</h1><p>{DESCRIPTIONS[view][language === 'zh' ? 0 : 1]}</p></div>
-        {view !== 'config' && <button type="button" className="admin-icon-button" disabled={loading} onClick={() => setRevision(current => current + 1)} aria-label={text('刷新', 'Refresh')} title={text('刷新', 'Refresh')}><RefreshCw size={16} className={loading ? 'admin-spin' : ''}/></button>}
+        {view !== 'config' && view !== 'gallery' && <button type="button" className="admin-icon-button" disabled={loading} onClick={() => setRevision(current => current + 1)} aria-label={text('刷新', 'Refresh')} title={text('刷新', 'Refresh')}><RefreshCw size={16} className={loading ? 'admin-spin' : ''}/></button>}
       </header>
-      <div className="admin-view" hidden={view !== 'config'}><AdminModelSettings onDirtyChange={onDirtyChange}/></div>
-      {view !== 'config' && <div className="admin-view">
+      {view === 'gallery' && <GalleryManager/>}
+      {configure&&<div className="admin-view" hidden={view !== 'config'}><AdminModelSettings onDirtyChange={onDirtyChange}/></div>}
+      {view !== 'config' && view !== 'gallery' && <div className="admin-view">
         {notice && <p className="admin-notice is-success" role="status"><CheckCircle2 size={15}/>{notice}<button type="button" onClick={() => setNotice('')} aria-label={text('关闭提示', 'Dismiss notice')}><X size={14}/></button></p>}
         {error && <p className="admin-notice is-error" role="alert">{error}<button type="button" onClick={() => setRevision(current => current + 1)}>{text('重试', 'Retry')}</button></p>}
         <section className="admin-panel" aria-busy={loading}>
@@ -98,13 +111,13 @@ export function AdminConsole({ onDirtyChange }: { onDirtyChange: (dirty: boolean
             <span className="admin-panel-meta">{view === 'users' ? text(`本页 ${users.length} 位用户`, `${users.length} users on this page`) : view === 'recovery' ? text(`${reviewing.length} 项待核查`, `${reviewing.length} awaiting review`) : text('最近的系统变更', 'Recent system changes')}</span>
           </div>
           {view === 'users' && <>
-            <div className="admin-panel-tools"><label className="admin-search"><Search size={15}/><input type="search" aria-label={text('搜索用户', 'Search users')} placeholder={text('搜索邮箱或昵称', 'Search by email or name')} value={search} onChange={event => { setSearch(event.target.value); setOffset(0); }}/></label><span>{text('默认累计额度：3 次', 'Default lifetime allowance: 3 uses')}</span></div>
+            <div className="admin-panel-tools"><label className="admin-search"><Search size={15}/><input type="search" aria-label={text('搜索用户', 'Search users')} placeholder={text('搜索邮箱或昵称', 'Search by email or name')} value={search} onChange={event => { setSearch(event.target.value); setOffset(0); }}/></label><select className="admin-role-filter" aria-label={text('筛选角色','Filter role')} value={roleFilter} onChange={e=>{setRoleFilter(e.target.value);setOffset(0)}}><option value="">{text('全部角色','All roles')}</option>{['user','admin','super_admin'].map(role=><option key={role} value={role}>{roleName(role,language)}</option>)}</select>{manageRoles&&<button className="admin-button" onClick={()=>setRoleDialog({})}><ShieldCheck size={14}/>{text('添加管理员','Add administrator')}</button>}</div>
             <div className="admin-panel-scroll">
               {loading && users.length === 0 ? <div className="admin-loading"><LoaderCircle size={18} className="admin-spin"/>{text('正在读取用户', 'Loading users')}</div> : users.length === 0 ? empty(text('没有匹配的用户', 'No matching users'), text('尝试使用其他邮箱或昵称搜索。', 'Try another email address or name.')) : <>
                 <table className="admin-users-table"><thead><tr><th>{text('用户', 'User')}</th>{[text('总额度', 'Total'), text('已使用', 'Used'), text('预占', 'Reserved'), text('可用', 'Available')].map(label => <th className="admin-number-cell" key={label}>{label}</th>)}<th>{text('状态', 'Status')}</th><th className="admin-actions-heading">{text('操作', 'Actions')}</th></tr></thead>
-                  <tbody>{users.map(user => <tr key={user.id}><td><div className="admin-user"><span className="admin-avatar" aria-hidden="true">{(user.name || user.email).slice(0, 1).toUpperCase()}</span><span><strong>{user.name}</strong><small>{user.email}</small></span></div></td><td className="admin-number-cell">{user.quota_limit}</td><td className="admin-number-cell">{user.quota_used}</td><td className="admin-number-cell">{user.quota_reserved}</td><td className="admin-number-cell"><strong className="admin-available">{user.quota_available}</strong></td><td>{userStatus(user)}</td><td>{userActions(user)}</td></tr>)}</tbody>
+                  <tbody>{users.map(user => <tr key={user.id}><td><div className="admin-user"><span className="admin-avatar" aria-hidden="true">{(user.name || user.email).slice(0, 1).toUpperCase()}</span><span><strong>{user.name}</strong><small>{user.email}</small><span className="admin-user-role">{roleName(user.role,language)}</span></span></div></td><td className="admin-number-cell">{user.quota_limit}</td><td className="admin-number-cell">{user.quota_used}</td><td className="admin-number-cell">{user.quota_reserved}</td><td className="admin-number-cell"><strong className="admin-available">{user.quota_available}</strong></td><td>{userStatus(user)}</td><td>{userActions(user)}</td></tr>)}</tbody>
                 </table>
-                <div className="admin-user-cards">{users.map(user => <article key={user.id}><header><div className="admin-user"><span className="admin-avatar" aria-hidden="true">{(user.name || user.email).slice(0, 1).toUpperCase()}</span><span><strong>{user.name}</strong><small>{user.email}</small></span></div>{userStatus(user)}</header><dl>{[[text('总额度', 'Total'), user.quota_limit], [text('已使用', 'Used'), user.quota_used], [text('预占', 'Reserved'), user.quota_reserved], [text('可用', 'Available'), user.quota_available]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>{userActions(user)}</article>)}</div>
+                <div className="admin-user-cards">{users.map(user => <article key={user.id}><header><div className="admin-user"><span className="admin-avatar" aria-hidden="true">{(user.name || user.email).slice(0, 1).toUpperCase()}</span><span><strong>{user.name}</strong><small>{user.email}</small><span className="admin-user-role">{roleName(user.role,language)}</span></span></div>{userStatus(user)}</header><dl>{[[text('总额度', 'Total'), user.quota_limit], [text('已使用', 'Used'), user.quota_used], [text('预占', 'Reserved'), user.quota_reserved], [text('可用', 'Available'), user.quota_available]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>{userActions(user)}</article>)}</div>
               </>}
             </div>
             <div className="admin-panel-note"><CircleHelp size={14}/><span>{text('成功生成后扣除次数；失败返还。不确定任务保留预占，核查后结算。', 'Successful generations consume one use. Failures return it; uncertain operations remain reserved until reviewed.')}</span></div>
@@ -125,6 +138,7 @@ export function AdminConsole({ onDirtyChange }: { onDirtyChange: (dirty: boolean
         </section>
       </div>}
     </div></div>
+    {roleDialog&&manageRoles&&<AdminRoleDialog user={roleDialog.user} onClose={()=>{setRoleDialog(undefined);setRevision(n=>n+1)}} onApplied={()=>{setRoleDialog(undefined);setNotice(text('角色权限已更新','Role updated'));setRevision(n=>n+1);window.dispatchEvent(new Event('cloud-permissions-changed'));}}/>}
     {action && <AdminActionDialog action={action} onClose={closeAction} onApply={applyAction}/>}
   </main>;
 }

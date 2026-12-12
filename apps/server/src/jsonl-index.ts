@@ -3,6 +3,23 @@ import { open, stat } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 interface JsonlIndex { source: string; rows: Record<string, unknown>[]; size: number; mtimeMs: number; ino: number; tail: string; decoder: StringDecoder }
 const indexes = new Map<string, JsonlIndex>();
+// Bound retained source bytes as well as entry count. Parsed objects add heap overhead;
+// oversized histories are still returned in full, but are not retained between reads.
+const sourceBudget = 16 * 1024 * 1024;
+const weights = new Map<string, number>();
+let retainedBytes = 0;
+function forget(path: string) {
+  retainedBytes -= weights.get(path) ?? 0;
+  weights.delete(path); indexes.delete(path);
+}
+function retain(path: string, index: JsonlIndex) {
+  // A hot hit only updates LRU order; do not recount a large unchanged source.
+  const unchanged = indexes.get(path) === index && weights.has(path);
+  const weight = unchanged ? weights.get(path)! : Buffer.byteLength(index.source) + Buffer.byteLength(index.tail);
+  forget(path);
+  if (weight <= sourceBudget) { indexes.set(path, index); weights.set(path, weight); retainedBytes += weight; }
+  while (indexes.size > 256 || retainedBytes > sourceBudget) forget(indexes.keys().next().value!);
+}
 const pending = new Map<string, Promise<JsonlIndex>>();
 function parseRow(line: string): Record<string, unknown> | undefined {
   try {
@@ -22,8 +39,9 @@ export async function indexedJsonl(path: string): Promise<JsonlIndex> {
   const operation = (async () => {
     const info = await stat(path);
     let index = indexes.get(path);
-    if (index?.size === info.size && index.mtimeMs === info.mtimeMs && index.ino === info.ino) return view(index);
+    if (index?.size === info.size && index.mtimeMs === info.mtimeMs && index.ino === info.ino) { retain(path, index); return view(index); }
     if (!index || index.ino !== info.ino || info.size <= index.size) index = { source: '', rows: [], size: 0, mtimeMs: 0, ino: info.ino, tail: '', decoder: new StringDecoder('utf8') };
+    forget(path); // The retained index may grow; account its new size after parsing.
     const handle = await open(path, 'r');
     try {
       while (index.size < info.size) {
@@ -41,8 +59,7 @@ export async function indexedJsonl(path: string): Promise<JsonlIndex> {
       }
     } finally { await handle.close(); }
     index.mtimeMs = info.mtimeMs;
-    indexes.delete(path); indexes.set(path, index);
-    while (indexes.size > 256) indexes.delete(indexes.keys().next().value!);
+    retain(path, index);
     return view(index);
   })();
   pending.set(path, operation);

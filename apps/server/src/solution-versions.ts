@@ -3,7 +3,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { plannedWorks } from './design-videos.js';
-import { plannedImages } from './design-images.js';
 import { showcaseDirectionMarkdown, type ShowcaseDirection, type ShowcaseWork, validateShowcaseDirection, validateShowcaseHtml, type GeneratedShowcaseImage } from './showcase.js';
 
 const page = 'final/00-index.html';
@@ -199,7 +198,19 @@ export async function listSolutionVersions(workspace: string, runId: string) {
   return (await Promise.all(versions.map(async ({ version }) => ({ ...version, works: await solutionWorks(workspace, version).catch(() => []) })))).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+const pendingSolutionFiles = new Map<string, Promise<{ bytes: Buffer; contentType: string }>>();
+/** Only share overlapping verified reads, never reuse a previously completed hash check. */
 export async function readSolutionFile(workspace: string, runId: string, id: string, file: string) {
+  const key = JSON.stringify([workspace, runId, id, file]);
+  const pending = pendingSolutionFiles.get(key);
+  if (pending) return pending;
+  const task = readVerifiedSolutionFile(workspace, runId, id, file);
+  pendingSolutionFiles.set(key, task);
+  try { return await task; }
+  finally { if (pendingSolutionFiles.get(key) === task) pendingSolutionFiles.delete(key); }
+}
+
+async function readVerifiedSolutionFile(workspace: string, runId: string, id: string, file: string) {
   const { path, version } = await metadata(await solutionProjectDirectory(workspace, runId), id);
   if (version.runId !== runId || !Object.hasOwn(version.files, file)) throw new Error('Unknown version file');
   const bytes = await read(path, file);

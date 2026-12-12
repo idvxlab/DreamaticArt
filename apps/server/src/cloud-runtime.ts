@@ -1,4 +1,6 @@
 import { imageRecovery } from './cloud-recovery.js';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mkdir, readFile, realpath, statfs } from 'node:fs/promises';
@@ -18,6 +20,25 @@ export class CloudRuntime {
     readonly identityUrl: string;
     readonly secret: string;
     readonly expiry: ReturnType<typeof setInterval>;
+    readonly tenantAccess = new Map<string, { lastUsed: number; requests: number }>();
+    private reaping: Promise<void> | undefined;
+    private closing = false;
+    reapIdleTenants(now = Date.now(), idleMs = 30 * 60000): Promise<void> {
+        if (this.reaping) return this.reaping;
+        this.reaping = (async () => {
+            const protectedUsers = new Set(this.store.operations().map(op => op.user_id));
+            for (const [id, runtime] of this.tenants) {
+                const access = this.tenantAccess.get(id);
+                if (!access || access.requests || now - access.lastUsed < idleMs || protectedUsers.has(id)) continue;
+                const scope = await runtime.catch(() => undefined);
+                // Recheck after awaiting initialization: requests may have arrived meanwhile.
+                if (!scope || this.closing || this.tenants.get(id) !== runtime || access.requests || now - access.lastUsed < idleMs || scope.registry.busy || this.store.operations().some(op => op.user_id === id)) continue;
+                this.tenants.delete(id); this.tenantAccess.delete(id);
+                await scope.registry.dispose(); await scope.previews.close();
+            }
+        })().finally(() => { this.reaping = undefined; });
+        return this.reaping;
+    }
     readonly tenants = new Map<string, Promise<{
         workspaceDir: string;
         registry: SessionRegistry;
@@ -38,7 +59,8 @@ export class CloudRuntime {
             throw new Error('Invalid clarification timeout');
         this.expiry = setInterval(() => { for (const op of this.store.operations())
             if (op.state === 'waiting' && Date.now() - op.updated > waitMs)
-                this.store.settle(op.id, 'failed', 'system', 'Clarification wait expired'); }, 30000);
+                this.store.settle(op.id, 'failed', 'system', 'Clarification wait expired');
+            void this.reapIdleTenants().catch(() => console.error('Idle tenant cleanup failed')); }, 30000);
         this.expiry.unref();
     }
     async identity(req: IncomingMessage): Promise<CloudUser> {
@@ -62,7 +84,24 @@ export class CloudRuntime {
             throw new CloudError(503, 'AUTH_UNAVAILABLE');
         return data.user;
     }
+    async lookupAccount(req: IncomingMessage, query: {email?: string; id?: string}, actorId: string): Promise<CloudUser> {
+        this.store.requirePermission(actorId, 'roles.manage');
+        this.store.requestLimit('account-lookup:'+actorId, 15);
+        const endpoint = new URL('/internal/art/accounts', this.identityUrl);
+        for (const [key,value] of Object.entries(query)) if (value) endpoint.searchParams.set(key,value);
+        let response: Response;
+        try { response = await fetch(endpoint, {headers:{'X-Art-Service-Token':this.secret,Cookie:req.headers.cookie ?? ''},redirect:'error',signal:AbortSignal.timeout(5000)}); }
+        catch { throw new CloudError(503, 'AUTH_UNAVAILABLE'); }
+        if (response.status === 404) throw new CloudError(404, 'VERIFIED_ACCOUNT_NOT_FOUND');
+        if (!response.ok) throw new CloudError(503, 'AUTH_UNAVAILABLE');
+        const data = await response.json() as {user?: CloudUser & {emailVerified?: boolean}};
+        if (!data.user?.id || !data.user.emailVerified || typeof data.user.email !== 'string' || typeof data.user.name !== 'string' || query.id && data.user.id !== query.id || query.email && data.user.email.toLowerCase() !== query.email) throw new CloudError(503,'AUTH_UNAVAILABLE');
+        return {id:data.user.id,email:data.user.email,name:data.user.name};
+    }
     async tenant(user: CloudUser) {
+        const access = this.tenantAccess.get(user.id);
+        if (access) access.lastUsed = Date.now();
+        else this.tenantAccess.set(user.id, { lastUsed: Date.now(), requests: 0 });
         let runtime = this.tenants.get(user.id);
         if (!runtime) {
             runtime = (async () => {
@@ -75,7 +114,7 @@ export class CloudRuntime {
                 return { workspaceDir, registry, previews: new PreviewService(workspaceDir, true) };
             })();
             this.tenants.set(user.id, runtime);
-            runtime.catch(() => this.tenants.delete(user.id));
+            runtime.catch(() => { if (this.tenants.get(user.id) === runtime) { this.tenants.delete(user.id); this.tenantAccess.delete(user.id); } });
         }
         return runtime;
     }
@@ -145,19 +184,67 @@ export class CloudRuntime {
                 send(res, 200, { cloud: true, user, account });
                 return;
             }
+            if (path === '/api/cloud/account-protection' && req.method === 'GET') {
+                send(res,200,{userId:user.id,protected:account.role==='super_admin'});return;
+            }
             if (path === '/api/cloud/operations') {
                 send(res, 200, this.store.operations(user.id));
                 return;
             }
             const management = path.startsWith('/api/admin/') || path === '/api/config' || path === '/api/performance';
-            if (management && !account.admin)
-                throw new CloudError(403, 'ADMIN_REQUIRED');
+            if (management) {
+                const permission = path === '/api/config' || path === '/api/performance' || path === '/api/admin/config/test' ? 'system.configure'
+                    : path === '/api/admin/accounts/lookup' || /\/users\/[^/]+\/role$/.test(path) ? 'roles.manage'
+                    : path.startsWith('/api/admin/gallery') ? 'gallery.manage'
+                    : path === '/api/admin/operations' || path === '/api/admin/resolve' ? 'operations.resolve'
+                    : path === '/api/admin/audit' ? 'audit.read' : 'users.manage';
+                this.store.requirePermission(user.id, permission);
+            }
+            if (path === '/api/admin/accounts/lookup' && req.method === 'GET') {
+                const email = (url.searchParams.get('email') ?? '').trim().toLowerCase();
+                if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) throw new CloudError(400, 'INVALID_EMAIL');
+                const target = await this.lookupAccount(req, {email}, user.id);
+                this.store.requirePermission(user.id, 'roles.manage');
+                const exists = this.store.db.prepare('SELECT id FROM cloud_users WHERE id=?').get(target.id);
+                send(res, 200, exists ? {...this.store.user(target.id), email:target.email, name:target.name} : {...target,role:'user',role_revision:0,admin:0,paused:0,quota_limit:this.store.defaultLimit,quota_used:0,quota_reserved:0,quota_available:this.store.defaultLimit});
+                return;
+            }
+            const roleTarget = path.match(/^\/api\/admin\/users\/([^/]+)\/role$/);
+            if (roleTarget && req.method === 'POST') {
+                const input = await this.body(req), id = decodeURIComponent(roleTarget[1]!);
+                const target = input.role === 'admin' ? await this.lookupAccount(req, {id}, user.id) : undefined;
+                send(res, 200, this.store.changeRole(user.id, id, input.role, input.revision, input.reason, req.headers['idempotency-key'], target));
+                return;
+            }
+            if (path === '/api/admin/gallery' || path.startsWith('/api/admin/gallery/')) {
+                const token = process.env.DREAMATIC_GALLERY_SERVICE_TOKEN;
+                if (!token || token.length < 32) throw new CloudError(503, 'GALLERY_MANAGEMENT_NOT_CONFIGURED');
+                if (!['GET', 'POST'].includes(req.method ?? '')) throw new CloudError(405, 'METHOD_NOT_ALLOWED');
+                const suffix = path.slice('/api/admin/gallery'.length);
+                if (suffix.includes('..') || suffix.includes('\\')) throw new CloudError(400, 'INVALID_REQUEST');
+                const target = new URL('/internal/gallery/admin' + suffix + url.search, new URL(this.identityUrl).origin);
+                const controller = new AbortController();
+                const cancel = () => { if (!res.writableEnded) controller.abort(); };res.once('close',cancel);
+                try {
+                    const input = req.method === 'POST' ? await this.body(req) : undefined;
+                    this.store.requirePermission(user.id, 'gallery.manage');
+                    const upstream = await fetch(target, {method:req.method ?? 'GET', redirect:'error', signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)]),
+                        headers:{'X-Gallery-Service-Token':token,'X-Gallery-Actor':user.id,...(req.headers.range ? {Range:req.headers.range}:{}),...(input?{'Content-Type':'application/json','Idempotency-Key':String(req.headers['idempotency-key']??'')}: {})},
+                        ...(input?{body:JSON.stringify(input)}:{})});
+                    res.statusCode=upstream.status;
+                    for(const header of ['content-type','content-length','content-range','accept-ranges','content-security-policy','x-content-type-options']){const value=upstream.headers.get(header);if(value)res.setHeader(header,value)}
+                    res.setHeader('Cache-Control','private, no-store');
+                    if(upstream.body)await pipeline(Readable.fromWeb(upstream.body as import('node:stream/web').ReadableStream),res);else res.end();
+                } finally {res.off('close',cancel)}
+                return;
+            }
             if (path === '/api/admin/users' && req.method === 'GET') {
-                send(res, 200, this.store.list(url.searchParams.get('search') ?? '', Math.max(0, Number(url.searchParams.get('offset')) || 0)));
+                send(res, 200, this.store.list(url.searchParams.get('search') ?? '', Math.max(0, Number(url.searchParams.get('offset')) || 0), url.searchParams.get('role') ?? ''));
                 return;
             }
             if (path === '/api/admin/audit' && req.method === 'GET') {
-                send(res, 200, this.store.db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 100 OFFSET ?').all(Math.max(0, Number(url.searchParams.get('offset')) || 0)));
+                const full = this.store.requirePermission(user.id, 'audit.read').role === 'super_admin';
+                send(res, 200, this.store.db.prepare("SELECT * FROM audit WHERE ? OR action NOT IN ('role','admin','super_admin','role-migration','config','connection-test') ORDER BY id DESC LIMIT 100 OFFSET ?").all(Number(full), Math.max(0, Number(url.searchParams.get('offset')) || 0)));
                 return;
             }
             if(path==='/api/admin/config/test' && req.method==='POST') {
@@ -196,6 +283,7 @@ export class CloudRuntime {
                     if (input.confirmed !== true) throw new CloudError(400, 'RECOVERY_CONFIRMATION_REQUIRED');
                     if (!await imageRecovery(tenantDirectory(this.root, op.user_id), op)) throw new CloudError(409, 'INVALID_RECOVERY');
                 }
+                this.store.requirePermission(user.id, 'operations.resolve');
                 this.store.resolveReview(op.id, input.state as 'succeeded' | 'failed' | 'waiting', user.id, input.reason);
                 send(res, 200, { ok: true });
                 return;
@@ -214,6 +302,11 @@ export class CloudRuntime {
             if (path.endsWith('/assets/open'))
                 throw new CloudError(403, 'LOCAL_ONLY');
             const scope = await this.tenant(user);
+            const access = this.tenantAccess.get(user.id)!; access.requests++;
+            let released = false;
+            const release = () => { if (released) return; released = true; access.requests--; access.lastUsed = Date.now(); res.off('finish', release); res.off('close', release); };
+            res.once('finish', release); res.once('close', release);
+            if (res.destroyed || res.writableEnded) { release(); return; }
             const run = path.match(/^\/api\/runs\/([^/]+)/);
             if (run) {
                 const id = decodeURIComponent(run[1]!);
@@ -255,7 +348,7 @@ export class CloudRuntime {
                 return;
             }
             const e = error as CloudError;
-            send(res, e.status ?? 400, { code: e.code ?? 'INVALID_REQUEST', error: e.code ?? 'Request could not be completed' });
+            send(res, e.status ?? 400, { ...(e.blockingOperation ? {blockingOperation:e.blockingOperation} : {}), code: e.code ?? 'INVALID_REQUEST', error: e.code ?? 'Request could not be completed' });
         }
     }
     issuePreview(req:IncomingMessage,res:ServerResponse,url:string){
@@ -301,9 +394,9 @@ export class CloudRuntime {
     } const value = JSON.parse(Buffer.concat(chunks).toString() || '{}'); if (!value || typeof value !== 'object' || Array.isArray(value))
         throw new CloudError(400, 'INVALID_REQUEST'); return value as Record<string, unknown>; }
     busy() { return this.store.operations().some(op => ['running', 'review'].includes(op.state)); }
-    async close() { clearInterval(this.expiry); for (const runtime of this.tenants.values()) {
+    async close() { this.closing = true; clearInterval(this.expiry); await this.reaping; for (const runtime of this.tenants.values()) {
         const scope = await runtime;
         await scope.registry.dispose();
         await scope.previews.close();
-    } this.store.close(); }
+    } this.tenants.clear(); this.tenantAccess.clear(); this.store.close(); }
 }

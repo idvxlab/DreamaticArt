@@ -2,9 +2,7 @@ import { imageProgress, videoProgress } from "@dreamatic/project-data/workflow-p
 import { briefDesignScopes, designClassificationMessage } from "@dreamatic/project-data";
 import { indexedJsonl } from "./jsonl-index.js";
 import { readFile, readdir, stat } from "node:fs/promises";
-import { createReadStream } from "node:fs";
 import { basename, extname, join, relative } from "node:path";
-import { createInterface } from "node:readline";
 import { settleWorkflowRetries } from "@dreamatic/project-data/workflow-retries";
 
 export type WorkflowKind = "message" | "tool" | "agent" | "references" | "milestone" | "retry" | "error";

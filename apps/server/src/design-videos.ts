@@ -31,7 +31,8 @@ export function plannedWorks(markdown: string): Array<PlannedImage | PlannedVide
   return works;
 }
 export function validateVideoPlan(markdown: string, env: NodeJS.ProcessEnv = process.env) {
-  const works = plannedWorks(markdown), videos = plannedVideos(markdown);
+  plannedWorks(markdown); // Keep validation even though its return value is unused.
+  const videos = plannedVideos(markdown);
   if (!videos.length) return;
   const c = videoSettings(env);
   if (!c.enabled || !c.key || !c.model) throw new Error('Configure and enable the video model in Settings before planning videos.');

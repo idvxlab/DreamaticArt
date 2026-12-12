@@ -1,5 +1,5 @@
 import { LocalWorkspaceActions } from './components/LocalWorkspaceActions';
-import { assertCloudAllowance, cloudEnabled } from './cloud-client';
+import { assertCloudAllowance, cloudEnabled, cloudAccount } from './cloud-client';
 import { UpdateNotice } from './components/Updates';
 import { versionFiles } from './version-files';
 import { PROJECT_CATEGORIES, projectClassification } from '@dreamatic/project-data/project-classification';
@@ -7,6 +7,8 @@ import { usePublication } from "./publication-state";
 import { useI18n } from "./i18n";
 import { Upload, PanelLeftClose, PanelLeftOpen, PanelLeft, RefreshCw, Layers3, Images } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { ProjectBusyDialog } from './components/ProjectBusyDialog';
+import type { BlockingOperation } from './cloud-client';
 import { abortSession, createSession, deleteRun, getHealth, getRuntimeConfig, getWorkflow, getRun, listRunAssets, listAssets, listRuns, listSessions, renameRun, saveRuntimeConfig, streamPrompt, streamWorkflow, type HealthView, type PromptEvent, type RuntimeConfig } from "./api";
 import { AgentPanel, type PendingImage } from "./components/AgentPanel";
 import { getFinalSolution, listSolutionVersions, selectFinalSolution, type SolutionVersion } from './api';
@@ -123,7 +125,7 @@ export function App() {
   const [finalState, setFinalState] = useState<{ runId: string; versionId?: string | null; saving?: boolean; error?: string }>();
   const finalRequest = useRef(0);
   const finalSolution = finalState?.runId === activeRunId ? finalState : undefined;
-  const publicationLabel = !activeRun ? "No project" : publication.error ? "Publication status unavailable" : !publication.status ? "Checking publication…" : publication.status.inProgress ? "Publishing…" : publication.status.published ? (finalSolution?.versionId !== undefined && (publication.status.versionId ?? null) !== finalSolution.versionId ? "Another version is published" : "Published") : publication.status.mayExist ? "Publication unconfirmed" : "Not published";
+  const publicationLabel = !activeRun ? "No project" : publication.error ? "Publication status unavailable" : !publication.status ? "Checking publication…" : publication.status.inProgress ? "Publishing…" : publication.status.published ? (finalSolution?.versionId !== undefined && ((Object.hasOwn(publication.status,'publishedVersionId') ? publication.status.publishedVersionId : publication.status.versionId) ?? null) !== finalSolution.versionId ? "Another version is published" : "Published") : publication.status.mayExist ? "Publication unconfirmed" : "Not published";
   const refreshFinalSolution = useCallback(() => {
     if (!activeRunId) return;
     const request = ++finalRequest.current;
@@ -323,6 +325,13 @@ export function App() {
     };
   }, [activeRunId]);
 
+  const [blockingProject, setBlockingProject] = useState<BlockingOperation>();
+  useEffect(() => {
+    const busy = (event: Event) => setBlockingProject((event as CustomEvent<BlockingOperation>).detail);
+    window.addEventListener('cloud-project-busy', busy);
+    return () => window.removeEventListener('cloud-project-busy', busy);
+  }, []);
+
   async function addSession() {
     if (creating) return;
     const epoch = selectionEpoch.current;
@@ -344,7 +353,7 @@ export function App() {
       setPendingAgentStatus(undefined);
       setConnectionError(undefined);
     } catch (error) {
-      setConnectionError(error instanceof Error ? error.message : String(error));
+      if ((error as {code?:string}).code !== 'PROJECT_IN_PROGRESS') setConnectionError(error instanceof Error ? error.message : String(error));
     } finally {
       setCreating(false);
     }
@@ -496,9 +505,11 @@ export function App() {
   }
 
   function canSubmitInstruction() {
+    // Let the authoritative server explain an existing reservation before a zero-balance warning.
+    if (cloudEnabled && cloudAccount?.quota_reserved) return true;
     try { assertCloudAllowance(['waiting_for_user', 'waiting_for_images'].includes(activeRun?.status ?? '')); return true; } catch { return false; }
   }
-  async function send(text: string, images: PendingImage[], presentation?: { userText?: string; waitingLabel?: string }) {
+  async function send(text: string, images: PendingImage[], presentation?: { userText?: string; waitingLabel?: string }, onAccepted?: () => void) {
     if (!activeId || !activeRun || promptRequests.current.has(activeId)) return;
     if (!canSubmitInstruction()) return;
     const sessionId = activeId, runId = activeRun.id;
@@ -508,11 +519,13 @@ export function App() {
     setRunningSessions(current => new Set(current).add(sessionId));
     resetStreamingText();
     const userText = presentation?.userText ?? text;
+    const localMessageId = `local-user-${crypto.randomUUID()}`, localThoughtId = crypto.randomUUID();
+    let accepted = false;
     setPendingAgentStatus(presentation?.waitingLabel ?? (activeRun?.status === "draft" ? "正在理解设计需求，并判断是否需要进一步澄清…" : "正在理解你的消息并决定下一步…"));
-    setTimeline((current) => [...current, { id: crypto.randomUUID(), kind: "thought", label: userText, detail: images.length ? `${images.length} reference image${images.length > 1 ? "s" : ""}` : undefined }]);
+    setTimeline((current) => [...current, { id: localThoughtId, kind: "thought", label: userText, detail: images.length ? `${images.length} reference image${images.length > 1 ? "s" : ""}` : undefined }]);
     if (activeRunId) {
       const localMessage: WorkflowEvent = {
-        id: `local-user-${crypto.randomUUID()}`,
+        id: localMessageId,
         kind: "message",
         status: "completed",
         actor: "User",
@@ -526,7 +539,7 @@ export function App() {
       await streamPrompt(sessionId, text, images.map(({ name, data, mimeType }) => ({ name, data, mimeType })), item => {
         if (item.type === "snapshot" && item.session) setSessions(current => current.map(session => session.id === item.session?.id ? item.session : session));
         else if (ownsView()) receive(item);
-      }, runId);
+      }, runId, () => { accepted = true; onAccepted?.(); });
       const [nextRuns, nextAssets, persistedWorkflow, detail] = await Promise.all([
         listRuns(),
         listRunAssets(runId),
@@ -538,7 +551,11 @@ export function App() {
       setAssets(nextAssets);
       if (persistedWorkflow) setWorkflow(persistedWorkflow);
     } catch (error) {
-      if (ownsView()) setTimeline((current) => [...current, { id: crypto.randomUUID(), kind: "error", label: t("Connection interrupted"), detail: error instanceof Error ? error.message : String(error) }]);
+      if (ownsView() && !accepted) {
+        setWorkflow(current => current.filter(event => event.id !== localMessageId));
+        setTimeline(current => current.filter(event => event.id !== localThoughtId));
+      }
+      if (ownsView() && !["USER_BUSY", "RECOVERY_REQUIRED", "PROJECT_IN_PROGRESS"].includes((error as {code?:string}).code ?? "")) setTimeline((current) => [...current, { id: crypto.randomUUID(), kind: "error", label: t("Connection interrupted"), detail: error instanceof Error ? error.message : String(error) }]);
     } finally {
       if (ownsView()) { setPendingAgentStatus(undefined); resetStreamingText(); }
       if (promptRequests.current.get(sessionId) === requestId) {
@@ -614,7 +631,7 @@ export function App() {
 
       </section>
       <aside className={`workbench-tools${view === 'canvas' ? ' solution-library-open' : ''}`} id="workbench-tools" hidden={!toolVisible} aria-label={t("Workbench tools")}>
-      <div className="conversation-container" hidden={!conversationView}><AgentPanel canSubmit={canSubmitInstruction} onPreviewProject={() => navigate("preview")} canResume={["interrupted", "waiting_for_images"].includes(activeRun?.status ?? "")} connected={Boolean(health?.ok && !connectionError)} disabled={!activeRun || !activeId || loading || creating} timeline={activeRun?.activity ?? timeline} workflow={activeRun ? workflow : []} streamingText={streamingText} running={agentRunning} stopping={stopping} pendingAgentStatus={pendingAgentStatus} clarification={visibleClarification} onSend={send} onStop={() => void stopAgent()} onAnswerClarification={answerClarification} onDismissClarification={() => { if (visibleClarification) setAnsweredClarificationId(visibleClarification.id); setLiveClarification(undefined); }} /></div>
+      <div className="conversation-container" hidden={!conversationView}><AgentPanel canSubmit={canSubmitInstruction} onPreviewProject={() => navigate("preview")} canResume={["interrupted", "waiting_for_images"].includes(activeRun?.status ?? "")} connected={Boolean(health?.ok && !connectionError)} disabled={!activeRun || !activeId || loading || creating} timeline={activeRun?.activity ?? timeline} workflow={activeRun ? workflow : []} streamingText={streamingText} running={agentRunning} stopping={stopping} pendingAgentStatus={pendingAgentStatus} clarification={visibleClarification} onSend={(text, images, accepted) => void send(text, images, undefined, accepted)} onStop={() => void stopAgent()} onAnswerClarification={answerClarification} onDismissClarification={() => { if (visibleClarification) setAnsweredClarificationId(visibleClarification.id); setLiveClarification(undefined); }} /></div>
       {view === 'canvas' && <div className="solution-library-switch" role="group" aria-label={t('Editor library')}>
         <button aria-pressed={editorLibrary === 'versions'} onClick={() => setEditorLibrary('versions')}><Layers3 size={16} aria-hidden="true" />{t('Versions')}</button>
         <button aria-pressed={editorLibrary === 'assets'} onClick={() => setEditorLibrary('assets')}><Images size={16} aria-hidden="true" />{t('Assets')}</button>
@@ -644,6 +661,7 @@ export function App() {
       {toolVisible && <button className="agent-scrim" aria-label={t("Close tool panel")} onClick={() => setToolOpen(false)} />}
       {connectionError && <div className="connection-banner"><span><strong>{t("Server unavailable")}</strong><small>{t(connectionError)}</small></span><button onClick={() => void loadWorkspace()} disabled={loading}><RefreshCw className={loading ? "spin" : ""} size={14} /> {loading ? t("Connecting…") : t("Reconnect")}</button></div>}
       {notice && <div className="toast">{t(notice)}</div>}
+      {blockingProject && <ProjectBusyDialog operation={blockingProject} title={runs.find(run => run.id === blockingProject.projectId)?.title} onClose={() => setBlockingProject(undefined)} onReturn={() => { const id = blockingProject.projectId; setBlockingProject(undefined); void selectProject(id); }}/>}
       {settingsOpen && runtimeConfig && <SettingsModal initial={runtimeConfig} onClose={() => setSettingsOpen(false)} onSave={saveSettings} />}
     </div></>
   );

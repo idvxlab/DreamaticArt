@@ -26,7 +26,7 @@ import { createModelResponseTimer } from './model-response-timer.js';
 import { reviewResearchCitations, reviewDesignCitations, annotateCitationIssues, type CitationReview } from './design-citations.js';
 export { validateCitations } from './design-citations.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename, appendFile, stat, rm, readdir } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename, appendFile, rm, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { type AgentSession, type ToolDefinition } from '@earendil-works/pi-coding-agent';

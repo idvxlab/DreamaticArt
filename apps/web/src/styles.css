@@ -1488,3 +1488,39 @@ body:has(#config-panel-updates) .desktop-update-notice:not([data-draining="true"
 .publish-account-avatar { display: grid; place-items: center; position: relative; flex: 0 0 42px; width: 42px; height: 42px; border-radius: 50%; background: #e0e6d3; color: #596547; overflow: hidden; }
 .publish-account-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; }
 .publish-account > p { margin: 10px 0 0; font-size: 11px; line-height: 1.7; color: var(--muted); overflow-wrap: anywhere; }
+
+
+/* Publication review: status, feedback and history share the product hierarchy. */
+.publication-review { margin: 18px 0; border: 1px solid #dfe2d5; border-radius: 12px; background: #f3f4ed; overflow: hidden; }
+.publication-review-heading { display: flex; align-items: center; gap: 9px; padding: 15px 16px; }
+.publication-review-icon { display: grid; place-items: center; flex: 0 0 28px; height: 28px; border: 1px solid #dce3ce; border-radius: 8px; background: #e9eedf; color: #6d8055; }
+.publication-review-heading h3 { margin: 0; color: #515d43; font-size: 12px; font-weight: 550; }
+.publication-review-badge { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; padding: 4px 8px; border: 1px solid #dce2d1; border-radius: 6px; background: #eaf0df; color: #5f7646; font-size: 11px; line-height: 1.5; }
+.publication-review-badge > span { width: 5px; height: 5px; flex-shrink: 0; border-radius: 50%; background: currentColor; }
+.publication-review-badge[data-state=returned],.publication-review-badge[data-state=pending],.publication-review-badge[data-state=deleting] { color: #8a713e; border-color: #e5dfca; background: #f3efe2; }
+.publication-review-badge[data-state=blocked],.publication-review-badge[data-state=deleted],.publication-review-badge[data-state=delete_failed] { color: #95614f; border-color: #e9dbd5; background: #f4eae5; }
+.publication-review-feedback { margin: 0 16px 14px; padding: 12px 14px; border-left: 2px solid #a8b88d; border-radius: 0 7px 7px 0; background: #fafaf5; }
+.publication-review-feedback > span { display: flex; align-items: center; gap: 6px; color: #88917c; font-size: 10px; }
+.publish-dialog .publication-review-feedback p { margin: 7px 0 0; color: #535d48; font-size: 12px; line-height: 1.8; white-space: pre-wrap; }
+.publish-dialog .publication-review-explanation { margin: 0 16px 14px; color: #7a846d; font-size: 11px; line-height: 1.8; }
+.publication-review-history { border-top: 1px solid #e1e5d7; }
+.publication-review-history > summary { display: flex; align-items: center; gap: 7px; padding: 13px 16px; color: #6f7d5e; font-size: 11px; cursor: pointer; list-style: none; }
+.publication-review-history > summary::-webkit-details-marker { display: none; }
+.publication-review-count { min-width: 17px; padding: 1px 4px; border-radius: 4px; background: #e7ebdf; color: #839171; font-size: 10px; text-align: center; font-variant-numeric: tabular-nums; }
+.publication-review-chevron { margin-left: auto; transition: transform .15s; }
+.publication-review-history[open] .publication-review-chevron { transform: rotate(180deg); }
+.publication-review-timeline { max-height: 260px; overflow: auto; overscroll-behavior: contain; padding: 0 16px; }
+.publication-review-timeline ol { margin: 0; padding: 1px 0 4px 12px; list-style: none; }
+.publication-review-timeline li { position: relative; border-left: 1px solid #dce2d1; padding: 1px 0 18px 15px; }
+.publication-review-timeline li:last-child { border-left-color: transparent; }
+.publication-review-timeline li::before { content: ''; position: absolute; top: 7px; left: -3px; width: 5px; height: 5px; border-radius: 50%; background: #a4b48f; box-shadow: 0 0 0 3px #f3f4ed; }
+.publication-review-event { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 10px; line-height: 1.7; }
+.publication-review-event time { color: #8a9380; font-variant-numeric: tabular-nums; }
+.publication-review-event-state { color: #6f7e5d; flex-shrink: 0; }
+.publish-dialog .publication-review-timeline li p { margin: 7px 0 0; color: #68755b; font-size: 11px; line-height: 1.8; white-space: pre-wrap; }
+.publish-dialog a.publication-review-preview { display: inline-flex; align-items: center; gap: 5px; margin: 9px 0 0; padding: 4px 7px; border: 1px solid #dce2d0; border-radius: 5px; color: #65794c; background: #f8faf3; text-decoration: none; font-size: 10px; line-height: 1.5; }
+.publish-dialog a.publication-review-preview:hover { border-color: #acbc97; background: #eaf0df; }
+.publication-review summary:focus-visible,.publication-review a:focus-visible,.publication-review-timeline:focus-visible { outline: 2px solid #819342; outline-offset: -2px; }
+.publish-dialog .publication-review-empty { margin: 0 0 14px; color: #8b9480; font-size: 11px; }
+@media (max-width: 420px) { .publication-review-heading { padding: 13px 12px; gap: 7px; } .publication-review-heading h3 { font-size: 11px; } .publication-review-feedback { margin-inline: 12px; padding: 10px; } .publish-dialog .publication-review-explanation { margin-inline: 12px; } .publication-review-history > summary { padding-inline: 12px; } .publication-review-timeline { padding-inline: 12px; } .publication-review-event { gap: 7px; flex-wrap: wrap; } }
+@media (prefers-reduced-motion: reduce) { .publication-review-chevron { transition: none; } }

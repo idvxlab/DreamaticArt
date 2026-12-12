@@ -281,3 +281,26 @@
 .cloud-quota-dialog { max-width: min(440px, calc(100vw - 32px)); }
 .cloud-quota-dialog .admin-action-body p { margin: 0; font-size: 13px; line-height: 1.8; }
 .cloud-quota-dialog .admin-action-body .cloud-quota-note { margin-top: 12px; font-size: 12px; color: var(--muted); }
+
+
+/* Eager fallback: stays centered while the administration chunk loads. */
+.admin-loading-screen { flex: 1; min-width: 0; min-height: 0; display: grid; place-items: center; padding: 32px 24px; background: #eeefe9; }
+.admin-loading-content { max-width: 340px; text-align: center; color: #454d3b; }
+.admin-loading-emblem { position: relative; display: grid; place-items: center; width: 72px; height: 72px; margin: 0 auto 25px; }
+.admin-loading-ring { position: absolute; inset: 0; border: 1.5px solid #dce1d2; border-top-color: #819342; border-right-color: #a6b780; border-radius: 50%; animation: admin-loading-orbit 1.6s linear infinite; }
+.admin-loading-symbol { display: grid; place-items: center; width: 52px; height: 52px; border: 1px solid #dce2ce; border-radius: 16px; background: #e7ecdd; color: #647b43; }
+.admin-loading-content h1 { margin: 0; color: #343c2c; font-size: 16px; font-weight: 550; line-height: 1.6; letter-spacing: -.015em; }
+.admin-loading-content p { margin: 9px 0 0; color: #7d8671; font-size: 12px; line-height: 1.8; text-wrap: pretty; }
+@keyframes admin-loading-orbit { to { transform: rotate(360deg); } }
+@media (max-width: 650px) { .admin-loading-screen { padding: 24px; } .admin-loading-content { max-width: 280px; } }
+@media (prefers-reduced-motion: reduce) { .admin-loading-ring { animation: none; } }
+
+
+.admin-user-role { display: inline-block; margin-top: 6px; color: #7a8869; font-size: 10px; line-height: 1.5; }
+.admin-role-filter { min-width: 105px; max-width: 180px; height: 34px; border: 1px solid #dfe3d3; border-radius: 8px; padding: 0 9px; background: #fffefb; color: #647455; font: inherit; font-size: 11px; }
+.admin-role-change { margin: 0; padding: 13px; border: 1px solid #dfe5d4; border-radius: 9px; background: #eff3e8; color: #63774d; font-size: 12px; line-height: 1.7; }
+.admin-role-change > span { padding: 0 8px; color: #929f83; }
+.admin-user-actions { flex-wrap: wrap; }
+@media(max-width:650px) { .admin-panel-tools:has(.admin-role-filter) { flex-wrap: wrap; gap: 10px; } .admin-panel-tools:has(.admin-role-filter) .admin-search { flex-basis: 100%; } .admin-role-filter { flex: 1; max-width: none; } }
+/* Keep the mobile navigation row intrinsic and the admin content scrollable. */
+@media (max-width: 850px) { .cloud-admin { grid-template-rows: auto minmax(0, 1fr); } }

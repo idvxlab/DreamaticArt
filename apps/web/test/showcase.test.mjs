@@ -31,7 +31,7 @@ createRoot(document.getElementById('root')).render(React.createElement(Fixture))
   const ux = { ...baseRun, modelUsage: {schemaVersion:1, reasoning:[{model:'reason-fixture',provider:'test'}],generation:[{model:'image-fixture',provider:'test'}]}, presentation: { mode: 'html', entry: 'artifacts/academic/index.html' }, showcasePath: 'runs/ux/final/artifacts/academic/index.html' };
   let calls = 0, failNext = false, exportCalls = 0, publishCalls = 0, cloudAuthor=false,profileUnavailable=false;
   const entries = [];
-  let publishProgress, releasePublish, holdPublish = false;
+  let publishProgress, releasePublish, holdPublish = false,modifiedSnapshot=false;
   const receipt = {projectId:'published-ui',previewUrl:'https://www.dreamatic.art/gallery-assets/published-ui/artifacts/index.html',galleryUrl:'https://www.dreamatic.art/#gallery'};
   const server = createServer(async (req, res) => {
     if (req.url === '/bundle.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(js); return; }
@@ -40,8 +40,8 @@ createRoot(document.getElementById('root')).render(React.createElement(Fixture))
     if (req.url === '/api/config') { res.setHeader('Content-Type','application/json'); res.end(JSON.stringify({values:{DREAMATIC_SITE_URL:'https://www.dreamatic.art/'}})); return; }
     if (req.url.endsWith('/publish')) {
       res.setHeader('Content-Type','application/json');
-      if(req.method==='GET'){res.end(JSON.stringify({site:'https://www.dreamatic.art',published:publishCalls>0,mayExist:publishCalls>0,inProgress:Boolean(publishProgress),creator:publishCalls?{name:'Test creator',affiliation:'',website:''}:undefined,receipt:publishCalls?receipt:undefined,...(publishProgress?{progress:publishProgress}:{})}));return;}
-      publishCalls++;let body='';for await(const chunk of req)body+=chunk;const input=JSON.parse(body);assert.equal(input.confirmed,true);assert.equal(input.creator.name,cloudAuthor?'Authenticated Alice':'Test creator');if(cloudAuthor){assert.equal(input.creator.website,'https://artist.example/');assert.equal(JSON.stringify(input).includes('private@example.com'),false);}assert.equal(input.overwriteConfirmed,publishCalls>1);
+      if(req.method==='GET'){res.end(JSON.stringify({site:'https://www.dreamatic.art',published:publishCalls>0&&!modifiedSnapshot,mayExist:publishCalls>0,inProgress:Boolean(publishProgress),creator:publishCalls?{name:'Test creator',affiliation:'',website:''}:undefined,receipt:publishCalls?receipt:undefined,...(publishProgress?{progress:publishProgress}:{})}));return;}
+      publishCalls++;modifiedSnapshot=false;let body='';for await(const chunk of req)body+=chunk;const input=JSON.parse(body);assert.equal(input.confirmed,true);assert.equal(input.creator.name,cloudAuthor?'Authenticated Alice':'Test creator');if(cloudAuthor){assert.equal(input.creator.website,'https://artist.example/');assert.equal(JSON.stringify(input).includes('private@example.com'),false);}assert.equal(input.overwriteConfirmed,publishCalls>1);
       if(holdPublish){publishProgress={phase:'uploading',uploadedBytes:50,totalBytes:100};await new Promise(resolve=>{releasePublish=resolve});}
       publishProgress=undefined;res.end(JSON.stringify(receipt));return;
     }
@@ -99,10 +99,10 @@ createRoot(document.getElementById('root')).render(React.createElement(Fixture))
     const publishDialog = page.getByRole('dialog', {name:'Publish to DreamaticSite'});
     await publishDialog.waitFor(); assert.equal(publishCalls,0);
     assert.equal(await publishDialog.locator(".language-toggle").count(),0);
-    assert.equal(await publishDialog.getByRole('button',{name:'Confirm & Publish'}).isDisabled(),true);
+    assert.equal(await publishDialog.getByRole('button',{name:'Submit for review'}).isDisabled(),true);
     await publishDialog.getByLabel('Name',{exact:true}).fill('Test creator');
     await publishDialog.getByRole('checkbox').check();
-    await publishDialog.getByRole('button',{name:'Confirm & Publish'}).click();
+    await publishDialog.getByRole('button',{name:'Submit for review'}).click();
     await publishDialog.getByRole('link',{name:'Open published design'}).waitFor();assert.equal(publishCalls,1);
     await publishDialog.getByRole('button',{name:'Done'}).click();
     await page.waitForFunction(()=>!document.querySelector('.preview-actions button:last-child').disabled);
@@ -116,11 +116,14 @@ createRoot(document.getElementById('root')).render(React.createElement(Fixture))
     await page.getByRole('button',{name:'Canvas',exact:true}).click();
     await page.getByRole('button',{name:'Preview',exact:true}).click();
     await page.waitForFunction(()=>!document.querySelector('.preview-actions button:last-child').disabled);
+    assert.equal(await page.getByRole('button',{name:'Publish',exact:true}).isDisabled(),true);
+    // Simulate a changed snapshot becoming eligible for replacement.
+    modifiedSnapshot=true;await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await page.waitForFunction(()=>!document.querySelector('.preview-actions button:first-child').disabled);
     holdPublish=true;await page.getByRole('button',{name:'Publish',exact:true}).click();
-    await publishDialog.getByText('This project has already been published.',{exact:false}).waitFor();
-    assert.equal(await publishDialog.getByRole('button',{name:'Confirm & Replace'}).isDisabled(),true);
+    await publishDialog.getByText('Updates replace public work only after approval.',{exact:false}).waitFor();
+    assert.equal(await publishDialog.getByRole('button',{name:'Submit update for review'}).isDisabled(),true);
     assert.equal(await publishDialog.getByLabel('Name',{exact:true}).inputValue(),'Test creator');
-    await publishDialog.getByRole('checkbox').check();await publishDialog.getByRole('button',{name:'Confirm & Replace'}).click();
+    await publishDialog.getByRole('checkbox').check();await publishDialog.getByRole('button',{name:'Submit update for review'}).click();
     await publishDialog.getByText('Uploading project… 50%',{exact:true}).waitFor();
     assert.equal(await publishDialog.getByRole('button',{name:'Publishing…',exact:true}).isDisabled(),true);assert.equal(await publishDialog.getByRole('button',{name:'Cancel',exact:true}).isDisabled(),true);assert.equal(await publishDialog.getByLabel('Name',{exact:true}).isDisabled(),true);
     await page.keyboard.press('Escape');assert.equal(await publishDialog.isVisible(),true);
@@ -149,9 +152,9 @@ createRoot(document.getElementById('root')).render(React.createElement(Fixture))
     cloudAuthor=true;profileUnavailable=true;publishCalls=0;holdPublish=false;
     await page.evaluate(run=>{window.enableCloud();window.setRun(run)},{...baseRun,id:'cloud-project',hasImageDeliverables:true,showcasePath:'runs/cloud-project/artifacts/00-gallery.html',presentation:{mode:'gallery',entry:'artifacts/00-gallery.html'}});
     await showcase.click();await page.getByRole('button',{name:'Publish',exact:true}).click();
-    const cloudDialog=page.getByRole('dialog',{name:'Publish to Gallery'});await cloudDialog.getByRole('alert').waitFor();assert.equal(await cloudDialog.getByRole('button',{name:'Confirm & Publish',exact:true}).isDisabled(),true);
+    const cloudDialog=page.getByRole('dialog',{name:'Submit to Gallery review'});await cloudDialog.getByRole('alert').waitFor();assert.equal(await cloudDialog.getByRole('button',{name:'Submit for review',exact:true}).isDisabled(),true);
     profileUnavailable=false;await cloudDialog.getByRole('button',{name:'Retry',exact:true}).click();await cloudDialog.getByText('Authenticated Alice',{exact:true}).waitFor();await cloudDialog.getByText('private@example.com',{exact:true}).waitFor();assert.equal(await cloudDialog.getByRole('textbox').count(),0);assert.equal(await cloudDialog.getByText('Creator · optional',{exact:true}).count(),0);
-    await cloudDialog.getByRole('checkbox').check();await cloudDialog.getByRole('button',{name:'Confirm & Publish',exact:true}).click();await cloudDialog.getByRole('link',{name:'Open published design'}).waitFor();assert.equal(publishCalls,1);
+    await cloudDialog.getByRole('checkbox').check();await cloudDialog.getByRole('button',{name:'Submit for review',exact:true}).click();await cloudDialog.getByRole('link',{name:'Open published design'}).waitFor();assert.equal(publishCalls,1);
 
   } finally {
     await browser?.close(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve));

@@ -36,11 +36,13 @@ test('a reserved operation can continue without a misleading exhaustion prompt',
 
 test('unreviewed remote results explain recovery instead of ordinary busy or quota exhaustion',async t=>{
  browser(t);const api=await client();api.setCloudAccount({quota_available:0,quota_reserved:1,review_required:true,paused:0});
- t.mock.method(globalThis,'fetch',async()=>assert.fail('Unreviewed requests must not be sent'));
- await assert.rejects(api.appFetch('/api/sessions/session/messages',{method:'POST',body:'{}'}),/远端结果待核查/);
+ let blocker;window.dispatchEvent=event=>{if(event.type==='cloud-project-busy')blocker=event.detail};
+ t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify({code:'RECOVERY_REQUIRED',blockingOperation:{projectId:'project',state:'review'}}),{status:409,headers:{'Content-Type':'application/json'}}));
+ const response=await api.appFetch('/api/sessions/session/messages',{method:'POST',body:'{}'});
+ assert.equal(response.status,409);assert.deepEqual(blocker,{projectId:'project',state:'review'});
 });
 
-test('zero allowance blocks project creation even when the last use is reserved',async t=>{
+test('quota helper distinguishes a new generation from reserved continuation',async t=>{
  browser(t);const api=await client();api.setCloudAccount({quota_available:0,quota_reserved:1,paused:0});let notices=0;window.dispatchEvent=event=>{if(event.type==='cloud-quota-exhausted')notices++};
  assert.throws(()=>api.assertCloudAllowance(),/生成额度已用完/);assert.equal(notices,1);assert.doesNotThrow(()=>api.assertCloudAllowance(true));
 });

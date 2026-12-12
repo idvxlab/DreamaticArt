@@ -23,7 +23,12 @@ export function Showcase({ run, entry, version, finalVersionId, selectionError, 
   const isFinal = Boolean(version && finalVersionId === version.id);
   const expectedVersionId = version?.id ?? null;
   const canPublishVersion = finalVersionId === expectedVersionId && !selectingFinal;
-  const publishedLink = !publication.error && publication.status?.published && !publication.status.inProgress && (publication.status.versionId ?? null) === expectedVersionId ? publication.status.receipt?.previewUrl : undefined;
+  const status = publication.status;
+  const approvedVersion = status && Object.hasOwn(status, 'publishedVersionId') ? status.publishedVersionId : status?.versionId;
+  const alreadyPublished = Boolean(!publication.error && status?.published && status.publishedVersionKnown !== false && (approvedVersion ?? null) === expectedVersionId);
+  const samePendingVersion = status?.review?.status === 'pending' && (status.versionId ?? null) === expectedVersionId;
+  const publicationBusy = !status || !!publication.error || status.inProgress;
+  const publishedLink = alreadyPublished && !status?.inProgress ? status?.receipt?.previewUrl : undefined;
   const [shareMessage, setShareMessage] = useState<string>();
   const [shareMessageFading, setShareMessageFading] = useState(false);
   const [shareNotice, setShareNotice] = useState(0);
@@ -94,7 +99,7 @@ export function Showcase({ run, entry, version, finalVersionId, selectionError, 
             {awaitingSelection ? <><p role={selectionError || versionUnavailable ? "alert" : "status"}>{t(selectionError ?? (versionUnavailable ? "The final solution is unavailable." : "Loading final solution…"))}</p>{(selectionError || versionUnavailable) && <button onClick={onRetrySelection}>{t("Retry preview")}</button>}</>
               : <><p role={previewError ? "alert" : "status"}>{previewError ?? t("Preparing interactive preview…")}</p>{previewError && <button onClick={() => void openHtml(entry ?? run?.presentation?.entry)}>{t("Retry preview")}</button>}</>}
           </div>}
-          {showcaseUrl && <div className="preview-actions">{version && !isFinal && <button disabled={selectingFinal} onClick={() => onSelectFinal(version)}>{t("Set as final")}</button>}<button title={htmlPublicationBlocked ? t("HTML UX/UI projects cannot currently be published to the official Gallery") : undefined} disabled={!canPublishVersion || htmlPublicationBlocked || run?.stages.build !== "completed"} onClick={() => setPublishOpen(true)}><Upload size={14} /> {t("Publish")}</button><button disabled={!publishedLink} title={!publishedLink ? t("Publish this project before sharing") : t("Copy and open published project")} onClick={() => void shareProject()}><Share2 size={14} /> {t("Share")}</button></div>}
+          {showcaseUrl && <div className="preview-actions">{version && !isFinal && <button disabled={selectingFinal} onClick={() => onSelectFinal(version)}>{t("Set as final")}</button>}<button title={htmlPublicationBlocked ? t("HTML UX/UI projects cannot currently be published to the official Gallery") : undefined} disabled={publicationBusy || alreadyPublished || samePendingVersion || !canPublishVersion || htmlPublicationBlocked || run?.stages.build !== "completed"} onClick={() => setPublishOpen(true)}><Upload size={14} /> {t("Publish")}</button><button disabled={!publishedLink} title={!publishedLink ? t("Publish this project before sharing") : t("Copy and open published project")} onClick={() => void shareProject()}><Share2 size={14} /> {t("Share")}</button></div>}
           {htmlPublicationBlocked && <small className="preview-publication-note">{t("HTML UX/UI projects cannot currently be published to the official Gallery")}</small>}
           <small className="preview-brand-credit">Design by Dreamatic·Art</small>
           {shareMessage && <p className={`preview-share-message${shareMessageFading ? " fading" : ""}`} role="status">{t(shareMessage)}</p>}

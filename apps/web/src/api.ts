@@ -1,10 +1,10 @@
-import { appFetch as fetch, cloudMessage, assertCloudAllowance } from './cloud-client';
+import { appFetch as fetch, cloudMessage } from './cloud-client';
 import type { EditAttempt, SolutionImageProgress } from '@dreamatic/project-data';
 import type { AgentSession, Asset, CanvasState, RunView, SessionView, WorkflowEvent } from "./types";
 
 async function parse<T>(response: Response): Promise<T> {
   const value = (await response.json()) as T | { error: string; code?: string };
-  if (!response.ok && value && typeof value === "object" && "code" in value && value.code) throw new Error(cloudMessage(String(value.code)));
+  if (!response.ok && value && typeof value === "object" && "code" in value && value.code) throw Object.assign(new Error(cloudMessage(String(value.code))), {code:value.code});
   if (!response.ok) throw new Error("error" in (value as object) ? (value as { error: string }).error : response.statusText);
   return value as T;
 }
@@ -49,7 +49,7 @@ export async function listSessions(): Promise<SessionView[]> {
 }
 
 export async function createSession(projectId?: string, title?: string): Promise<SessionView> {
-  if (!projectId) assertCloudAllowance();
+  // Server admission checks task state before quota; avoid stale client balance hiding a busy task.
   return withResponseTimeout(async signal => parse(await fetch("/api/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, title }), signal })));
 }
 
@@ -189,6 +189,7 @@ export async function streamPrompt(
   images: Array<{ name?: string; data: string; mimeType: string }>,
   onEvent: (event: PromptEvent) => void,
   projectId?: string,
+  onAccepted?: () => void,
 ): Promise<void> {
   const response = await fetch(`/api/sessions/${sessionId}/messages`, {
     method: "POST",
@@ -196,6 +197,7 @@ export async function streamPrompt(
     body: JSON.stringify({ text, images, projectId, compactEvents: true }),
   });
   if (!response.ok) await parse(response);
+  onAccepted?.();
   if (!response.body) throw new Error(`Request failed: ${response.status}`);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -253,12 +255,12 @@ export async function downloadProject(runId: string, versionId?: string): Promis
 
 export interface PublishCreator { name: string; affiliation: string; website: string }
 export interface PublishProgress { phase: "packaging" | "uploading" | "deploying" | "completed" | "failed"; uploadedBytes: number; totalBytes: number; error?: string }
-export interface PublicationStatus { site: string; published: boolean; mayExist: boolean; inProgress: boolean; versionId?: string | null; creator?: PublishCreator; receipt?: { projectId: string; previewUrl: string; galleryUrl: string }; progress?: PublishProgress }
+export interface PublicationStatus { site: string; published: boolean; mayExist: boolean; inProgress: boolean; versionId?: string | null; publishedVersionId?: string | null; publishedVersionKnown?: boolean; creator?: PublishCreator; review?: {status?:string;publicState?:string;cleanupTarget?:string;reason?:string;submissions?:Array<{id:string;state:string;created:string;reason:string;entry:string}>}; receipt?: { projectId: string; previewUrl?: string; galleryUrl?: string; status?:string;publicState?:string;reason?:string }; progress?: PublishProgress }
 export async function getPublicationStatus(runId: string): Promise<PublicationStatus> {
   return parse(await fetch(`/api/runs/${encodeURIComponent(runId)}/publish`, { cache: "no-store" }));
 }
-export async function publishProject(runId: string, creator: PublishCreator, overwriteConfirmed: boolean, versionId: string | null): Promise<{ projectId: string; previewUrl: string; galleryUrl: string }> {
-  return parse(await fetch(`/api/runs/${encodeURIComponent(runId)}/publish`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmed: true, creator, overwriteConfirmed, versionId }) }));
+export async function publishProject(runId: string, creator: PublishCreator, overwriteConfirmed: boolean, versionId: string | null, newPublicationConfirmed = false): Promise<{ projectId: string; previewUrl?: string; galleryUrl?: string; status?:string;publicState?:string;reason?:string }> {
+  return parse(await fetch(`/api/runs/${encodeURIComponent(runId)}/publish`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmed: true, creator, overwriteConfirmed, versionId, newPublicationConfirmed }) }));
 }
 
 export interface PortfolioResult { path: string; filename: string; pages: number; bytes: number; selected: number; warnings: string[]; sha256: string }

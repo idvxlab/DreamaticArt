@@ -10,11 +10,11 @@ import { tmpdir } from 'node:os';
 import { CloudStore } from '../dist/cloud-store.js';
 import { tenantDirectory } from '../dist/cloud-policy.js';
 test('cloud HTTP enforces authentication, tenant isolation, admin configuration and failed generation refunds',{timeout:30000},async t=>{
- const root=await mkdtemp(join(tmpdir(),'dreamatic-cloud-http-')),secret='s'.repeat(48);let revoked=false;
- const identity=createServer((req,res)=>{if(req.url==='/models'){res.setHeader('Content-Type','application/json');res.end('{"data":[]}');return;}if(req.headers['x-art-service-token']!==secret){res.writeHead(403);res.end();return;}const id=req.headers.cookie?.includes('alice')?'alice':req.headers.cookie?.includes('bob')?'bob':undefined;if(!id||revoked){res.writeHead(401);res.end('{}');return;}res.setHeader('Content-Type','application/json');res.end(JSON.stringify({user:{id,email:id+'@example.com',name:id}}));});
+ const root=await mkdtemp(join(tmpdir(),'dreamatic-cloud-http-')),secret='s'.repeat(48),gallerySecret='g'.repeat(48);let revoked=false;
+ const identity=createServer((req,res)=>{if(req.url.startsWith('/internal/gallery/admin')){assert.equal(req.headers['x-gallery-service-token'],gallerySecret);assert.equal(req.headers['x-gallery-actor'],'alice');res.setHeader('Content-Type','application/json');res.end(JSON.stringify({projects:[],total:0}));return;}if(req.url==='/models'){res.setHeader('Content-Type','application/json');res.end('{"data":[]}');return;}if(req.headers['x-art-service-token']!==secret){res.writeHead(403);res.end();return;}const id=req.headers.cookie?.includes('alice')?'alice':req.headers.cookie?.includes('bob')?'bob':undefined;if(!id||revoked){res.writeHead(401);res.end('{}');return;}res.setHeader('Content-Type','application/json');res.end(JSON.stringify({user:{id,email:id+'@example.com',name:id}}));});
  await new Promise(done=>identity.listen(0,'127.0.0.1',done));
  await writeFile(join(root,'.env'),'DREAMATIC_API_KEY=\nDREAMATIC_BASE_URL=\nDREAMATIC_MODEL=\n');
- const child=fork(resolve('apps/server/dist/index.js'),[],{cwd:root,env:{...process.env,DREAMATIC_CONFIG_DIR:root,DREAMATIC_WORKSPACE:join(root,'workspace'),DREAMATIC_MODE:'cloud',DREAMATIC_DESKTOP:'0',DREAMATIC_PUBLIC_ORIGIN:'http://studio.example',DREAMATIC_AUTH_IDENTITY_URL:`http://127.0.0.1:${identity.address().port}`,DREAMATIC_AUTH_SERVICE_TOKEN:secret,DREAMATIC_PROVIDER_ORIGINS:`http://127.0.0.1:${identity.address().port}`,PORT:'0',NODE_ENV:'test'},stdio:['ignore','pipe','pipe','ipc']});
+ const child=fork(resolve('apps/server/dist/index.js'),[],{cwd:root,env:{...process.env,DREAMATIC_CONFIG_DIR:root,DREAMATIC_WORKSPACE:join(root,'workspace'),DREAMATIC_MODE:'cloud',DREAMATIC_DESKTOP:'0',DREAMATIC_PUBLIC_ORIGIN:'http://studio.example',DREAMATIC_AUTH_IDENTITY_URL:`http://127.0.0.1:${identity.address().port}`,DREAMATIC_AUTH_SERVICE_TOKEN:secret,DREAMATIC_GALLERY_SERVICE_TOKEN:gallerySecret,DREAMATIC_PROVIDER_ORIGINS:`http://127.0.0.1:${identity.address().port}`,PORT:'0',NODE_ENV:'test'},stdio:['ignore','pipe','pipe','ipc']});
  let stderr='';child.stderr.on('data',data=>stderr+=data);
  t.after(async()=>{if(child.exitCode===null){const exit=once(child,'exit');child.kill('SIGTERM');await exit;}identity.closeAllConnections();identity.close();await rm(root,{recursive:true,force:true});});
  const port=await new Promise((done,fail)=>{let output='';child.stdout.on('data',data=>{output+=data;const match=output.match(/http:\/\/localhost:(\d+)/);if(match)done(Number(match[1]));});child.once('exit',()=>fail(new Error(stderr)));});
@@ -22,6 +22,7 @@ test('cloud HTTP enforces authentication, tenant isolation, admin configuration 
  assert.equal((await call('/api/runs',{user:''})).status,401);
  assert.deepEqual(await (await call('/api/health',{user:''})).json(),{ok:true});
  assert.equal((await call('/api/config')).status,403);
+ assert.equal((await call('/api/admin/gallery')).status,403);
  const me=await (await call('/api/cloud/me')).json();assert.equal(me.account.quota_available,3);
  const created=await (await call('/api/sessions',{method:'POST',data:{title:'Private'}})).json();assert.ok(created.projectId,JSON.stringify(created)+stderr);
  assert.equal((await call(`/api/runs/${created.projectId}`,{user:'bob'})).status,404);
@@ -32,11 +33,25 @@ test('cloud HTTP enforces authentication, tenant isolation, admin configuration 
  const missing=await call(`/api/sessions/${created.id}/messages`,{method:'POST',data:{text:'Generate',projectId:created.projectId}});assert.equal(missing.status,400);
  const failed=await call(`/api/sessions/${created.id}/messages`,{method:'POST',key:'failed-generation',data:{text:'Generate',projectId:created.projectId}});assert.equal(failed.status,200);await failed.text();assert.equal((await (await call('/api/cloud/me')).json()).account.quota_available,3);
  const store=new CloudStore(join(root,'workspace/cloud.sqlite'));
+ const beforeBlocked=await (await call('/api/runs')).json();
+ const reservation=store.reserve('alice','session',created.projectId,created.id+':busy',{},'busy-admission-test');
+ for(const state of ['running','waiting','review']){
+  store.db.prepare('UPDATE operations SET state=? WHERE id=?').run(state,reservation.operation.id);
+  const blocked=await call('/api/sessions',{method:'POST',data:{title:'Must not exist'}});
+  assert.equal(blocked.status,409);const details=await blocked.json();assert.equal(details.code,'PROJECT_IN_PROGRESS');
+  assert.deepEqual(details.blockingOperation,{projectId:created.projectId,state});
+  assert.equal((await (await call('/api/runs')).json()).length,beforeBlocked.length);
+ }
+ assert.equal(store.user('alice').quota_used,0);assert.equal(store.user('alice').quota_reserved,1);
+ store.settle(reservation.operation.id,'failed');
+ assert.equal((await call('/api/sessions',{method:'POST',data:{title:'After completion'}})).status,201);
+
  store.adjust('operator','bob',-3,'Zero allowance test');
  const noProject=await call('/api/sessions',{user:'bob',method:'POST',data:{title:'Blocked'}});assert.equal(noProject.status,409);assert.equal((await noProject.json()).code,'QUOTA_EXHAUSTED');assert.deepEqual(await (await call('/api/runs',{user:'bob'})).json(),[]);
  store.adjust('operator','bob',1,'Restore allowance');const allowedProject=await call('/api/sessions',{user:'bob',method:'POST',data:{title:'Allowed'}});assert.equal(allowedProject.status,201);
  const bobSession=await allowedProject.json();store.adjust('operator','bob',-1,'Exhaust after creation');const blockedMessage=await call(`/api/sessions/${bobSession.id}/messages`,{user:'bob',method:'POST',key:'zero-bob',data:{text:'Generate',projectId:bobSession.projectId}});assert.equal(blockedMessage.status,409);assert.equal((await blockedMessage.json()).code,'QUOTA_EXHAUSTED');assert.equal((await call(`/api/runs/${bobSession.projectId}`,{user:'bob'})).status,200);
- store.setFlag('operator','alice','admin',true,'Test initialization');
+ store.bootstrapSuperAdmin({id:'alice',email:'alice@example.com',name:'alice'},'Bootstrap');
+ assert.equal((await call('/api/admin/gallery')).status,200);store.bootstrapSuperAdmin({id:'bob',email:'bob@example.com',name:'bob'},'Transfer','alice');store.setFlag('operator','alice','admin',false,'Revoke Gallery authority');assert.equal((await call('/api/admin/gallery')).status,403);store.bootstrapSuperAdmin({id:'alice',email:'alice@example.com',name:'alice'},'Transfer back','bob');store.setFlag('operator','bob','admin',false,'End temporary transfer');
  const config=await (await call('/api/config')).json();assert.ok(config.fields.length);assert.equal(config.envPath,undefined);
  assert.equal((await call('/api/config',{method:'PUT',data:{values:{DREAMATIC_WORKSPACE:'/tmp/escape'}}})).status,400);
  const save=await call('/api/config',{method:'PUT',data:{secrets:{DREAMATIC_API_KEY:'test-secret'},values:{DREAMATIC_BASE_URL:`http://127.0.0.1:${identity.address().port}`}}});assert.equal(save.status,200);assert.ok(!(await save.text()).includes('test-secret'));
@@ -65,7 +80,7 @@ test('cloud HTTP enforces authentication, tenant isolation, admin configuration 
  const timeoutSave=await call('/api/config',{method:'PUT',data:{values:{DREAMATIC_IMAGE_TIMEOUT_MS:'600000',DREAMATIC_IMAGE_BODY_IDLE_TIMEOUT_MS:'120000'}}});assert.equal(timeoutSave.status,200);
  assert.equal((await (await call('/api/config')).json()).values.DREAMATIC_IMAGE_TIMEOUT_MS,'600000');
  const resumed=store.reserve('alice','session',created.projectId,created.id+':original',{text:'continue'},'after-review',true);assert.equal(resumed.operation.id,pending.operation.id);store.settle(resumed.operation.id,'failed');
- store.setFlag('operator','alice','admin',false,'Revoke');assert.equal((await call('/api/admin/users')).status,403);store.close();
+ store.bootstrapSuperAdmin({id:'bob',email:'bob@example.com',name:'bob'},'Transfer','alice');store.setFlag('operator','alice','admin',false,'Revoke');assert.equal((await call('/api/admin/users')).status,403);store.close();
  const aliceRoot=tenantDirectory(join(root,'workspace'),'alice');
  const runRoot=join(aliceRoot,'runs',created.projectId);await mkdir(join(runRoot,'artifacts/ui'),{recursive:true});
  const html='<html><button>Private page</button></html>',manifest=JSON.stringify({schemaVersion:2,presentation:{mode:'html',entry:'artifacts/ui/index.html'},previewFiles:['artifacts/ui/index.html'],htmlEntries:['artifacts/ui/index.html']});

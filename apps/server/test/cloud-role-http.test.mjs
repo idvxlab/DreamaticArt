@@ -1,0 +1,25 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {createServer} from 'node:http';import {mkdtemp,rm} from 'node:fs/promises';import {join,resolve} from 'node:path';import {tmpdir} from 'node:os';import {randomUUID} from 'node:crypto';import {CloudRuntime} from '../dist/cloud-runtime.js';
+test('role HTTP checks config, trusted lookup, role grants/revocation and audit filtering',{timeout:20000},async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'roles-http-')),secret='s'.repeat(48),env={...process.env};let unavailable=false;
+ const users=new Map(['root','admin','user','fresh'].map(id=>[id,{id,name:id,email:id+'@example.invalid',emailVerified:true}]));
+ const auth=createServer((req,res)=>{res.setHeader('Content-Type','application/json');if(unavailable){res.writeHead(503);res.end('{}');return}assert.equal(req.headers['x-art-service-token'],secret);const actor=req.headers.cookie?.split('=')[1];if(!users.has(actor)){res.writeHead(401);res.end('{}');return}const u=new URL(req.url,'http://auth');if(u.pathname==='/internal/art/accounts'){const target=u.searchParams.has('id')?users.get(u.searchParams.get('id')):[...users.values()].find(x=>x.email===u.searchParams.get('email'));if(!target){res.writeHead(404);res.end('{}');return}res.end(JSON.stringify({user:target}));return}res.end(JSON.stringify({user:users.get(actor)}))});
+ await new Promise(r=>auth.listen(0,'127.0.0.1',r));Object.assign(process.env,{DREAMATIC_PUBLIC_ORIGIN:'http://studio.example',DREAMATIC_AUTH_IDENTITY_URL:`http://127.0.0.1:${auth.address().port}/internal/art/identity`,DREAMATIC_AUTH_SERVICE_TOKEN:secret,DREAMATIC_CLOUD_DB:join(dir,'cloud.sqlite')});
+ const runtime=new CloudRuntime(resolve('.'),dir,dir);runtime.store.bootstrapSuperAdmin(users.get('root'),'Initialize');runtime.store.ensure(users.get('admin'));runtime.store.setFlag('operator','admin','admin',true,'Legacy administrator');runtime.store.ensure(users.get('user'));
+ const app=createServer((req,res)=>void runtime.handle(req,res,async()=>{res.end('{}')}));await new Promise(r=>app.listen(0,'127.0.0.1',r));
+ t.after(async()=>{app.closeAllConnections();app.close();auth.closeAllConnections();auth.close();await runtime.close();for(const k of Object.keys(process.env))if(!(k in env))delete process.env[k];Object.assign(process.env,env);await rm(dir,{recursive:true,force:true})});
+ const call=(p,actor='root',input,headers={})=>fetch(`http://127.0.0.1:${app.address().port}`+p,{method:input?'POST':'GET',headers:{Cookie:'session='+actor,Origin:'http://studio.example',...(input?{'Content-Type':'application/json'}:{}),...headers},...(input?{body:JSON.stringify(input)}:{})});
+ assert.deepEqual(await (await call('/api/cloud/account-protection')).json(),{userId:'root',protected:true});assert.deepEqual(await (await call('/api/cloud/account-protection','admin')).json(),{userId:'admin',protected:false});
+ assert.equal((await call('/api/config','admin')).status,403);assert.equal((await call('/api/admin/users','admin')).status,200);assert.equal((await call('/api/admin/users','user')).status,403);
+ assert.equal((await call('/api/admin/accounts/lookup?email=fresh%40example.invalid','admin')).status,403);
+ const found=await (await call('/api/admin/accounts/lookup?email=fresh%40example.invalid')).json();assert.equal(found.role_revision,0);assert.equal(runtime.store.db.prepare("SELECT id FROM cloud_users WHERE id='fresh'").get(),undefined);
+ const input={role:'admin',revision:0,reason:'Appoint verified user'},key=randomUUID(),url='/api/admin/users/fresh/role';
+ const grant=await call(url,'root',input,{'Idempotency-Key':key});assert.equal(grant.status,200);assert.equal((await grant.json()).role,'admin');assert.equal((await call('/api/admin/users','fresh')).status,200);
+ assert.equal((await call(url,'root',input,{'Idempotency-Key':key})).status,200);assert.equal(runtime.store.user('fresh').quota_limit,3);
+ assert.equal((await call('/api/config','fresh')).status,403);
+ assert.equal((await call('/api/admin/users/root/status','admin',{paused:true,reason:'Bypass'})).status,403);
+ const audit=await (await call('/api/admin/audit','admin')).json();assert.ok(audit.every(x=>!['role','super_admin','role-migration','config'].includes(x.action)));
+ assert.equal((await call('/api/admin/users/fresh/role','admin',{role:'user',revision:2,reason:'Bypass'},{'Idempotency-Key':randomUUID()})).status,403);
+ const revoked=await call(url,'root',{role:'user',revision:runtime.store.user('fresh').role_revision,reason:'Revoke'},{'Idempotency-Key':randomUUID()});assert.equal(revoked.status,200);assert.equal((await call('/api/admin/users','fresh')).status,403);
+ assert.equal((await call('/api/admin/users/root/role','root',{role:'user',revision:runtime.store.user('root').role_revision,reason:'Self revoke'},{'Idempotency-Key':randomUUID()})).status,409);
+ unavailable=true;assert.equal((await call(url,'root',input,{'Idempotency-Key':randomUUID()})).status,503);
+});

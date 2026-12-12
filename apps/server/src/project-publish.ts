@@ -34,9 +34,9 @@ export function publicationEndpoint(site: string): URL {
   if ((url.protocol !== "https:" && !(local && url.protocol === "http:")) || url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "")) throw new Error("DreamaticSite must be an HTTPS origin (HTTP is allowed only for localhost development)");
   return new URL("/api/gallery/publish", url);
 }
-export interface PublicationReceipt { projectId: string; previewUrl: string; galleryUrl: string }
+export interface PublicationReceipt { projectId: string; previewUrl?: string; galleryUrl?: string; submissionId?: string; status?: string; publicState?: string; reason?: string; approvedSubmissionId?: string | null; pendingSubmissionId?: string | null }
 export interface PublishProgress { phase: "packaging" | "uploading" | "deploying" | "completed" | "failed"; uploadedBytes: number; totalBytes: number; error?: string }
-interface SavedPublication { deliveryAttempted?: boolean; publicationId: string; updateToken: string; creator?: Creator; receipt?: PublicationReceipt; publishedAt?: string; versionId?: string | null }
+interface SavedPublication { submissionVersions?: Record<string, string | null>; deliveryAttempted?: boolean; publicationId: string; updateToken: string; creator?: Creator; receipt?: PublicationReceipt; publishedAt?: string; versionId?: string | null }
 const active = new Map<string, PublishProgress>();
 async function publicationFile(workspaceDir: string, runId: string): Promise<string> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(runId)) throw new Error("Invalid run id");
@@ -59,27 +59,44 @@ async function saveRecords(path: string, value: Record<string, SavedPublication>
   await writeFile(temporary, JSON.stringify(value, null, 2), { mode: 0o600 });
   await rename(temporary, path);
 }
+function validatedPreview(value: unknown, endpoint: URL, projectId: string): string | undefined {
+  if (typeof value !== 'string' || !value.startsWith(`/gallery-assets/${encodeURIComponent(projectId)}/`) || value.includes('\\')) return undefined;
+  const url = new URL(value, endpoint.origin);
+  if (url.origin !== endpoint.origin || !url.pathname.startsWith(`/gallery-assets/${encodeURIComponent(projectId)}/`) || url.search || url.hash) return undefined;
+  return url.href;
+}
 export function publicationInProgress(): boolean {
   return [...active.values()].some(progress => !["completed", "failed"].includes(progress.phase));
 }
-export async function publicationStatus(workspaceDir: string, runId: string, site: string) {
+export async function publicationStatus(workspaceDir: string, runId: string, site: string, identity?: { cookie: string }) {
   const endpoint = publicationEndpoint(site), path = await publicationFile(workspaceDir, runId);
   const ledger = await records(path);
   const saved = ledger[endpoint.origin];
-  // Reconcile saved attempts with the website, including manual Gallery deletion.
-  if (saved && (saved.receipt || saved.deliveryAttempted !== false) && (!active.get(path) || ["completed", "failed"].includes(active.get(path)!.phase))) {
-    try {
-      const response = await fetch(new URL("/api/gallery", endpoint.origin), { redirect: "error", signal: AbortSignal.timeout(5000) });
-      const value = response.ok ? await response.json() : undefined;
-      if (Array.isArray(value?.projects) && value.projects.every((item: { id?: unknown }) => typeof item?.id === "string")) {
-        saved.deliveryAttempted = value.projects.some((item: { id: string }) => item.id === `published-${saved.publicationId.toLowerCase()}`);
-        if (!saved.deliveryAttempted) { delete saved.receipt; delete saved.publishedAt; }
-        await saveRecords(path, ledger);
-      }
-    } catch { /* Keep unknown attempts conservative when the site is unavailable. */ }
+  // Authenticated submission state is authoritative; absence from the public list is not failure.
+  let publishedVersion: {publishedVersionId?: string | null; publishedVersionKnown?: boolean} = {};
+  let review: {status?:string;publicState?:string;reason?:string;submissions?:Array<{id:string;state:string;created:string;reason:string}>} | undefined;
+  if (identity && saved && (!active.get(path)||['completed','failed'].includes(active.get(path)!.phase))) {
+    const response = await fetch(new URL('/api/gallery/submissions/published-' + saved.publicationId.toLowerCase(), endpoint.origin), {
+      headers:{Cookie:identity.cookie,'X-Art-Service-Token':process.env.DREAMATIC_AUTH_SERVICE_TOKEN ?? ''}, redirect:'error',signal:AbortSignal.timeout(10000)});
+    if (response.ok) {
+      const value = await response.json();review=value;
+      if (value.projectId !== 'published-' + saved.publicationId.toLowerCase()) throw new Error('Invalid publication identity');
+      // The saved version belongs to the most recent submitted snapshot, not
+      // necessarily the approved version when an update is still under review.
+      saved.submissionVersions ??= {};
+      if (saved.receipt?.submissionId) saved.submissionVersions[saved.receipt.submissionId] = saved.versionId ?? null;
+      if (value.submissionId) saved.submissionVersions[value.submissionId] = saved.versionId ?? null;
+      const approved = value.approvedSubmissionId;
+      if (approved) publishedVersion = {publishedVersionKnown:false};
+      if (typeof approved === 'string' && Object.hasOwn(saved.submissionVersions, approved)) publishedVersion = {publishedVersionId:saved.submissionVersions[approved] ?? null,publishedVersionKnown:true};
+      else if (approved === undefined && value.status === 'approved') publishedVersion = {publishedVersionId:saved.versionId ?? null,publishedVersionKnown:true};
+      const publicLink = value.publicState === 'published' ? validatedPreview(value.previewUrl, endpoint, value.projectId) : undefined;
+      saved.receipt={projectId:value.projectId,status:value.status,publicState:value.publicState,reason:value.reason,submissionId:value.submissionId,approvedSubmissionId:approved,pendingSubmissionId:value.pendingSubmissionId,...(publicLink?{previewUrl:publicLink}:{} )};
+      await saveRecords(path,ledger);
+    } else if(response.status===404) { review={status:'unregistered',publicState:'unregistered',reason:'Submission status is not registered. Contact an administrator if this is a historical publication.'}; } else throw new Error('Publication status is temporarily unavailable');
   }
   const progress = active.get(path);
-  return { site: endpoint.origin, published: Boolean(saved?.receipt), mayExist: Boolean(saved && (saved.receipt || saved.deliveryAttempted !== false)), creator: saved?.creator, receipt: saved?.receipt, versionId: saved?.versionId ?? null, publishedAt: saved?.publishedAt, inProgress: Boolean(progress && !["completed", "failed"].includes(progress.phase)), ...(progress ? { progress } : {}) };
+  return { site: endpoint.origin, published: Boolean(review?.status!=='unregistered' && saved?.receipt && (!saved.receipt.status || (saved.receipt.publicState==='published' && Boolean(saved.receipt.approvedSubmissionId || saved.receipt.status==='approved')))), ...(review ? {review}: {}), ...publishedVersion, mayExist: Boolean(saved && (saved.receipt || saved.deliveryAttempted !== false)), creator: saved?.creator, receipt: saved?.receipt, versionId: saved?.versionId ?? null, publishedAt: saved?.publishedAt, inProgress: Boolean(progress && !["completed", "failed"].includes(progress.phase)), ...(progress ? { progress } : {}) };
 }
 export async function publishProject(workspaceDir: string, runId: string, input: unknown, site: string, modelConfig: NodeJS.ProcessEnv = process.env, identity?: { user: CloudUser & { website?: string }; cookie: string }): Promise<PublicationReceipt> {
   const args = input && typeof input === "object" ? input as Record<string, unknown> : {};
@@ -111,9 +128,11 @@ export async function publishProject(workspaceDir: string, runId: string, input:
     const creator = normalizeCreator(identity ? { name: identity.user.name, affiliation: '', website: identity.user.website ?? '' } : args.creator, identity ? 2048 : 500);
     // Allocate independently of user input, names, locations, clocks and run ids.
     // Persist this cryptographic UUID so legitimate replacements keep their identity.
-    const publicationId = previous?.publicationId ?? randomUUID();
+    if(previous?.receipt?.publicState==='deleted' && args.newPublicationConfirmed!==true) throw new Error('Confirm a new publication identity after deletion');
+    const fresh = previous?.receipt?.publicState==='deleted';
+    const publicationId = fresh ? randomUUID() : previous?.publicationId ?? randomUUID();
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(publicationId)) throw new Error("Invalid publication id");
-    const current: SavedPublication = { deliveryAttempted: false, ...previous, publicationId, updateToken: previous?.updateToken ?? randomBytes(32).toString("hex"), creator };
+    const current: SavedPublication = { deliveryAttempted: false, ...(fresh ? {} : previous), publicationId, updateToken: (!fresh ? previous?.updateToken : undefined) ?? randomBytes(32).toString("hex"), creator };
     // Save the stable private capability before network I/O: lost responses can be retried.
     saved[endpoint.origin] = current;
     await saveRecords(path, saved);
@@ -135,7 +154,7 @@ export async function publishProject(workspaceDir: string, runId: string, input:
       if (progress.phase === "uploading") progress.phase = "deploying";
     }
     uploadStream = Readable.from(upload());
-    const init = { method: "POST", redirect: "error", headers: { "Content-Type": "application/zip", "Content-Length": String(size), "X-Dreamatic-Publish-Token": current.updateToken, ...(identity ? { "X-Art-Service-Token": modelConfig.DREAMATIC_AUTH_SERVICE_TOKEN!, Cookie: identity.cookie } : {}) }, body: Readable.toWeb(uploadStream) as unknown as ReadableStream<Uint8Array>, duplex: "half", signal: AbortSignal.timeout(300_000) } as RequestInit & { duplex: "half" };
+    const init = { method: "POST", redirect: "error", headers: { "Content-Type": "application/zip", "Content-Length": String(size), "X-Dreamatic-Publish-Token": current.updateToken, "X-Dreamatic-Publication-Id": current.publicationId, ...(identity ? { "X-Art-Service-Token": modelConfig.DREAMATIC_AUTH_SERVICE_TOKEN!, Cookie: identity.cookie } : {}) }, body: Readable.toWeb(uploadStream) as unknown as ReadableStream<Uint8Array>, duplex: "half", signal: AbortSignal.timeout(300_000) } as RequestInit & { duplex: "half" };
     current.deliveryAttempted = true;
     await saveRecords(path, saved);
     const response = await fetch(endpoint, init);
@@ -149,9 +168,16 @@ export async function publishProject(workspaceDir: string, runId: string, input:
       }
       throw new Error(value?.error || `DreamaticSite upload failed (${response.status})`);
     }
-    if (!value || typeof value.projectId !== "string" || typeof value.previewUrl !== "string" || !value.previewUrl.startsWith("/gallery-assets/") || typeof value.galleryUrl !== "string" || !value.galleryUrl.startsWith("/#gallery")) throw new Error("DreamaticSite returned an invalid publication receipt");
-    const receipt = { projectId: value.projectId, previewUrl: new URL(value.previewUrl, endpoint.origin).href, galleryUrl: new URL(value.galleryUrl, endpoint.origin).href };
-    saved[endpoint.origin] = { ...current, receipt, versionId, publishedAt: new Date().toISOString() };
+    if (!value || typeof value.projectId !== 'string') throw new Error('Invalid submission receipt');
+    let receipt: PublicationReceipt;
+    if (typeof value.status==='string') {
+      if(!['pending','approved','returned','blocked','unpublished','published','deleted','deleting','delete_failed','superseded'].includes(value.status))throw new Error('Invalid review state');
+      receipt={projectId:value.projectId,status:value.status,publicState:value.publicState,submissionId:value.submissionId,reason:value.reason,approvedSubmissionId:value.approvedSubmissionId,pendingSubmissionId:value.pendingSubmissionId,...(value.publicState==='published'&&validatedPreview(value.previewUrl,endpoint,value.projectId)?{previewUrl:validatedPreview(value.previewUrl,endpoint,value.projectId)!}:{})};
+    } else {
+      if(typeof value.previewUrl!=='string'||!value.previewUrl.startsWith('/gallery-assets/')||typeof value.galleryUrl!=='string'||!value.galleryUrl.startsWith('/#gallery'))throw new Error('Invalid publication receipt');
+      receipt={projectId:value.projectId,previewUrl:new URL(value.previewUrl,endpoint.origin).href,galleryUrl:new URL(value.galleryUrl,endpoint.origin).href};
+    }
+    saved[endpoint.origin] = { ...current, submissionVersions: {...current.submissionVersions,...(receipt.submissionId?{[receipt.submissionId]:versionId}:{})}, receipt, versionId, publishedAt: new Date().toISOString() };
     await saveRecords(path, saved);
     progress.uploadedBytes = size; progress.phase = "completed";
     return receipt;

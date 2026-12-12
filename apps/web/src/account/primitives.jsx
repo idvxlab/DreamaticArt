@@ -2,6 +2,7 @@ import React,{useEffect,useId,useRef,useState} from 'react';
 import {X,UserRound} from 'lucide-react';
 import {request,useAuth} from './AuthSession';
 const messages={
+ SUPER_ADMIN_PROTECTED:['超级管理员账号受到保护，请先通过运维流程转移身份。','This super administrator account is protected. Transfer the role through the operator procedure first.'],ROLE_PROTECTION_UNAVAILABLE:['暂时无法核验账号保护状态，请稍后重试。','Account protection cannot be verified right now. Please try again later.'],
  INVALID_AVATAR:['请选择不超过 2 MB 的 JPG、PNG 或 WebP 图片（最多 1600 万像素）。','Choose a JPG, PNG or WebP image up to 2 MB and 16 megapixels.'],INVALID_SECURITY_CODE:['验证码错误、过期或失效，请重新发送；最多尝试 5 次。','Code is incorrect, expired or invalid. Request another code; at most 5 attempts.'],EMAIL_UNCHANGED:['新邮箱不能与当前邮箱相同。','Choose a different email address.'],CONFIRMATION_REQUIRED:['请输入当前邮箱以确认删除账号。','Enter your current email to confirm deletion.'],
  INVALID_EMAIL:['请输入有效邮箱。','Enter a valid email.'],INVALID_PASSWORD:['密码需要 12–128 个字符。','Use 12–128 characters.'],INVALID_NAME:['昵称需要 1–60 个字符。','Use a name of 1–60 characters.'],
  INVALID_BIO:['简介不能超过 160 个字符。','Keep your bio within 160 characters.'],INVALID_WEBSITE:['请输入有效的 http 或 https 网站地址。','Enter a valid http or https website address.'],INVALID_PROFILE:['资料格式不正确，请检查后重试。','Check your profile fields and try again.'],

@@ -22,7 +22,7 @@ interface AgentPanelProps {
   stopping: boolean;
   pendingAgentStatus?: string;
   clarification?: ClarificationRequest;
-  onSend: (text: string, images: PendingImage[]) => void;
+  onSend: (text: string, images: PendingImage[], onAccepted?: () => void) => void;
   canSubmit?: () => boolean;
   onStop: () => void;
   onPreviewProject?: () => void;
@@ -199,9 +199,11 @@ export function AgentPanel({ canSubmit, canResume = false, disabled = false, con
   function submit() {
     if ((!text.trim() && images.length === 0) || running || stopping || disabled) return;
     if (canSubmit && !canSubmit()) return;
-    onSend(text.trim() || "请分析这些上传资料，并开始设计。", images);
-    setText("");
-    setImages([]);
+    const submittedText = text, submittedImages = images;
+    onSend(text.trim() || "请分析这些上传资料，并开始设计。", images, () => {
+      setText(current => current === submittedText ? "" : current);
+      setImages(current => current.filter(image => !submittedImages.includes(image)));
+    });
   }
 
   const stopMode = running || stopping;

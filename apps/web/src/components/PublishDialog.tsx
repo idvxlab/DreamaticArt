@@ -1,3 +1,4 @@
+import { PublicationReview } from './PublicationReview';
 import { cloudEnabled } from '../cloud-client';
 import { cloudRequest } from '../cloud-api';
 import type { AccountUser } from '../account/CloudAccountMenu';
@@ -28,7 +29,7 @@ export function PublishDialog({ runId, title, versionId, onClose }: { runId: str
   const [publishing, setPublishing] = useState(false);
   const [progress, setProgress] = useState<PublishProgress>();
   const [error, setError] = useState<string>();
-  const [result, setResult] = useState<{ previewUrl: string; galleryUrl: string }>();
+  const [result, setResult] = useState<{ previewUrl?: string; galleryUrl?: string; status?:string;publicState?:string;reason?:string }>();
   useEffect(() => {
     const previousFocus = document.activeElement as HTMLElement | null;
     dialog.current?.showModal();
@@ -52,27 +53,29 @@ export function PublishDialog({ runId, title, versionId, onClose }: { runId: str
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (cloudEnabled && !account) return;
-    if (!confirmed || publishing || submitting.current || !status || status.inProgress) return;
+    if (!confirmed || publishing || submitting.current || !status || status.inProgress || ['deleting','delete_failed'].includes(status.review?.publicState ?? '')) return;
     submitting.current = true; setPublishing(true); setError(undefined); setProgress({ phase: "packaging", uploadedBytes: 0, totalBytes: 0 });
     setPublicationPosting(runId, true);
     let continues = false;
-    try { setResult(await publishProject(runId, cloudEnabled ? { name: account!.name, affiliation: '', website: account!.website ?? '' } : creator, status.mayExist, versionId)); }
+    try { setResult(await publishProject(runId, cloudEnabled ? { name: account!.name, affiliation: '', website: account!.website ?? '' } : creator, status.mayExist, versionId, status.review?.publicState==='deleted')); }
     catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
       setConfirmed(false);
       const value = await publication.refresh(); continues = Boolean(value?.inProgress);
     } finally { submitting.current = false; setPublicationPosting(runId, false); setPublishing(continues); void publication.refresh(); }
   }
+  const cleanupBusy = ['deleting','delete_failed'].includes(status?.review?.publicState ?? '');
   const percent = progress?.totalBytes ? Math.min(100, Math.floor(progress.uploadedBytes / progress.totalBytes * 100)) : 0;
   const phase = progress?.phase ?? "packaging";
   const label = phase === "uploading" ? "Uploading project…" : phase === "deploying" ? "Upload complete. Waiting for website deployment…" : phase === "completed" ? "Publication complete" : "Packaging project…";
   return <dialog ref={dialog} className="publish-dialog" aria-labelledby="publish-title" aria-busy={publishing} onCancel={event => { if (publishing) event.preventDefault(); else onClose(); }}>
     <form onSubmit={event => void submit(event)}>
-      <header><h2 id="publish-title">{cloudEnabled ? text("发布到作品 Gallery", "Publish to Gallery") : t("Publish to DreamaticSite")}</h2><button type="button" className="publish-close" aria-label={t("Close publication dialog")} disabled={publishing} onClick={onClose}><X size={16} strokeWidth={1.7} /></button></header>
-      {result ? <div role="status"><p>“{title}{t("” has been published.")}</p><a href={result.previewUrl} target="_blank" rel="noreferrer">{t("Open published design")}</a><a href={result.galleryUrl} target="_blank" rel="noreferrer">{t("View Gallery")}</a></div> : <>
+      <header><h2 id="publish-title">{cloudEnabled ? text("提交到作品 Gallery 审核", "Submit to Gallery review") : t("Publish to DreamaticSite")}</h2><button type="button" className="publish-close" aria-label={t("Close publication dialog")} disabled={publishing} onClick={onClose}><X size={16} strokeWidth={1.7} /></button></header>
+      {result ? <div role="status"><p>{result.status ? text('已提交，等待管理员审核。批准前不会公开。','Submitted for administrator review. It will remain private until approved.') : `“${title}${t('” has been published.')}`}</p>{result.previewUrl && <a href={result.previewUrl} target="_blank" rel="noreferrer">{t('Open published design')}</a>}{result.galleryUrl && <a href={result.galleryUrl}>{t('View Gallery')}</a>}</div> : <>
         <p><strong>{title}</strong></p><p>{t("Destination:")} {status?.site ?? t("Loading…")}</p>
-        {status?.mayExist && <p className="publish-overwrite" role="note">{t(status.published ? "This project has already been published. Publishing again will replace its previous contents at the same website address." : "A previous publication attempt exists. If it reached the website, publishing again will replace that version.")}</p>}
-        <p>{t(versionId ? "The selected showcase, its media and design documents will be uploaded. The showcase and media will be publicly viewable in Gallery." : "The complete project export, including design outputs, source files and reference materials, will be uploaded. Design assets will be publicly viewable in Gallery. Sessions and system credentials are excluded.")}</p>
+        {status?.mayExist && <p className="publish-overwrite" role="note">{text('新版本通过审核后才会替换公开版本。提交将替换当前待审候选，旧公开作品在审核期间保持不变。','Updates replace public work only after approval. Submission replaces the pending candidate; approved work remains public during review.')}</p>}
+        {status?.review && <PublicationReview review={status.review} projectId={status.receipt?.projectId}/>}
+        <p>{text('提交内容包含所选方案、媒体和设计文档。管理员批准前不会公开，会话和系统凭据不会上传。','The selected design, media and documents will be submitted privately. Nothing is public before approval. Sessions and system credentials are excluded.')}</p>
         {cloudEnabled ? <section className="publish-account" aria-label={text('发布账号', 'Publishing account')}>
           <div className="publish-account-heading"><ShieldCheck size={15}/><strong>{text('以当前账号发布', 'Publish with your account')}</strong></div>
           {account ? <><div className="publish-account-profile"><span className="publish-account-avatar" aria-hidden="true">{account.avatarUrl ? <img src={account.avatarUrl} alt="" onError={event => { event.currentTarget.style.display = 'none'; }}/>:null}<span>{account.name.slice(0,1).toUpperCase()}</span></span><div><strong>{account.name}</strong><small>{account.email}</small></div></div>
@@ -87,12 +90,12 @@ export function PublishDialog({ runId, title, versionId, onClose }: { runId: str
         </fieldset>
         <p>{t("Leave the name blank to publish as Anonymous. Creator details are self-declared and do not sign you in.")}</p>
         </>}
-        <label className="publish-consent"><input type="checkbox" disabled={publishing || !status || (cloudEnabled && !account)} checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />{t(status?.mayExist ? "I confirm publication and replacement of this project's previous published contents." : "I confirm that I want to publish this project and may publicly share its contents.")}</label>
+        <label className="publish-consent"><input type="checkbox" disabled={publishing || !status || (cloudEnabled && !account)} checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />{text(status?.review?.publicState==='deleted' ? '我确认以新的发布身份提交审核，并有权公开分享这些内容。' : '我确认提交审核，并有权在批准后公开分享这些内容。', status?.review?.publicState==='deleted' ? 'I confirm a new publication identity for review and have the right to share this content.' : 'I confirm submission for review and have the right to share this content after approval.')}</label>
       </>}
       {publishing && <section className="publish-progress" role="status" aria-live="polite"><span><LoaderCircle size={15} className="spin" />{t(label)}{phase === "uploading" ? ` ${percent}%` : ""}</span><progress aria-label={t("Publication progress")} max={100} value={phase === "packaging" ? undefined : percent} /><small>{t("Please wait. Keep this window open until publication finishes.")}</small></section>}
       {(error || publication.error) && <p role="alert">{t(error || publication.error!)}</p>}
       {!status && publication.error && <button type="button" onClick={() => void publication.refresh()}>{t("Retry")}</button>}
-      <footer><button type="button" disabled={publishing} onClick={onClose}>{result ? t("Done") : t("Cancel")}</button>{!result && <button type="submit" className="primary" disabled={!confirmed || publishing || !status || (cloudEnabled && !account)}>{publishing ? t("Publishing…") : t(status?.mayExist ? "Confirm & Replace" : "Confirm & Publish")}</button>}</footer>
+      <footer><button type="button" disabled={publishing} onClick={onClose}>{result ? t("Done") : t("Cancel")}</button>{!result && <button type="submit" className="primary" disabled={!confirmed || publishing || !status || cleanupBusy || (cloudEnabled && !account)}>{publishing ? t("Publishing…") : text(status?.mayExist ? '提交更新审核' : '提交审核',status?.mayExist ? 'Submit update for review' : 'Submit for review')}</button>}</footer>
     </form>
   </dialog>;
 }

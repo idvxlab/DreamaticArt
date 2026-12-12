@@ -325,13 +325,16 @@ async function handleScopedRequest(request: IncomingMessage, response: ServerRes
     if (request.method === "POST" && url.pathname === "/api/sessions") {
       const input = record(await body(request));
       if(cloud && typeof input.projectId==='string') { if(!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(input.projectId))throw new CloudError(404,'NOT_FOUND'); await safeCloudPath(workspaceDir,join(workspaceDir,'runs',input.projectId)); if(!(await runInventory(workspaceDir,{runId:input.projectId}))[0])throw new CloudError(404,'NOT_FOUND'); }
-      if (cloud && typeof input.projectId !== 'string' && cloudContext.getStore()!.store.user(cloudContext.getStore()!.user.id).quota_available < 1) throw new CloudError(409, 'QUOTA_EXHAUSTED');
-      const projectId = typeof input.projectId === "string" ? input.projectId : newProjectId();
-      const session = await registry.create(typeof input.title === "string" ? input.title : undefined, projectId);
-      const project = typeof input.projectId === "string"
-        ? await attachSessionToRun(workspaceDir, input.projectId, session.id)
-        : await createDraftRun(workspaceDir, session.id, session.title, projectId);
-      json(response, 201, { ...session, projectId: project.id });
+      const ctx = cloudContext.getStore();
+      const release = cloud && typeof input.projectId !== 'string' ? ctx!.store.beginProjectCreation(ctx!.user.id) : undefined;
+      try {
+        const projectId = typeof input.projectId === "string" ? input.projectId : newProjectId();
+        const session = await registry.create(typeof input.title === "string" ? input.title : undefined, projectId);
+        const project = typeof input.projectId === "string"
+          ? await attachSessionToRun(workspaceDir, input.projectId, session.id)
+          : await createDraftRun(workspaceDir, session.id, session.title, projectId);
+        json(response, 201, { ...session, projectId: project.id });
+      } finally { release?.(); }
       return;
     }
     const sessionMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)$/);
@@ -389,7 +392,7 @@ async function handleScopedRequest(request: IncomingMessage, response: ServerRes
     }
     const publishMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/publish$/);
     if (request.method === "GET" && publishMatch?.[1]) {
-      json(response, 200, await publicationStatus(workspaceDir, decodeURIComponent(publishMatch[1]), process.env.DREAMATIC_SITE_URL ?? DEFAULT_SITE_URL));
+      json(response, 200, await publicationStatus(workspaceDir, decodeURIComponent(publishMatch[1]), process.env.DREAMATIC_SITE_URL ?? DEFAULT_SITE_URL, cloud ? {cookie:request.headers.cookie ?? ''} : undefined));
       return;
     }
     if (request.method === "POST" && publishMatch?.[1]) {
@@ -657,7 +660,7 @@ async function handleScopedRequest(request: IncomingMessage, response: ServerRes
     response.end(content);
   } catch (error) {
     if (response.headersSent) { response.destroy(); return; }
-    json(response, error instanceof CloudError ? error.status : cloud ? 404 : 400, cloud ? {code:error instanceof CloudError ? error.code : 'NOT_FOUND',error:error instanceof CloudError ? error.code : 'Resource unavailable'} : { error: error instanceof Error ? error.message : String(error) });
+    json(response, error instanceof CloudError ? error.status : cloud ? 404 : 400, cloud ? {...(error instanceof CloudError && error.blockingOperation ? {blockingOperation:error.blockingOperation} : {}),code:error instanceof CloudError ? error.code : 'NOT_FOUND',error:error instanceof CloudError ? error.code : 'Resource unavailable'} : { error: error instanceof Error ? error.message : String(error) });
   }
 }
 let server = createServer(handleRequest);
