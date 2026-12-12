@@ -1,7 +1,7 @@
 import { projectFileContent, projectMediaCatalog } from '../dist/project-files.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -131,6 +131,14 @@ test('solution HTTP tasks survive restart and publish integrated or replaced mat
       return [...new Uint8Array(await new Blob(chunks).arrayBuffer())];
     }));
     await page.close();
+  }
+  if (!executablePath) {
+    // Keep headless Linux acceptance meaningful: the fallback must also be a real video.
+    const { mediaCommand } = await import('../dist/video-media.js');
+    const generated = join(media, 'fixture.webm');
+    await mediaCommand('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=black:s=32x32:r=12', '-t', '0.5', '-c:v', 'libvpx', '-an', generated]);
+    video = await (await import('node:fs/promises')).readFile(generated);
+    await rm(generated);
   }
   await writeFile(join(media, 'clip.webm'), video);
   const { fork } = await import('node:child_process');
@@ -341,4 +349,16 @@ test('showcase checkpoints reject changed media and malformed saved data', async
   assert.equal(await restoreShowcase(root, 'key', generated), undefined);
   await writeFile(join(root, '.showcase-checkpoint.json'), '{');
   assert.equal(await restoreShowcase(root, 'key', generated), undefined);
+});
+
+test('completed snapshot reuse invalidates on design edits and removed snapshots', async t => {
+  const {workspace,root,save}=await fixture(t);
+  const [first]=await listSolutionVersions(workspace,'lamp');
+  assert.equal((await listSolutionVersions(workspace,'lamp')).length,1);
+  await save('design.md',(await readFile(join(root,'design.md'),'utf8')).replace('A lamp','An updated lamp'));
+  const versions=await listSolutionVersions(workspace,'lamp');assert.equal(versions.length,2);
+  const newest=versions.find(version=>version.id!==first.id);
+  assert.match((await readSolutionFile(workspace,'lamp',newest.id,'design.md')).bytes.toString(),/An updated lamp/);
+  await rm(join(root,'solution-versions',newest.id),{recursive:true});
+  assert.equal((await listSolutionVersions(workspace,'lamp')).length,2);
 });

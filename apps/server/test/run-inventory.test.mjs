@@ -21,3 +21,17 @@ test('overlapping inventories share work without retaining stale results or cros
  const updated=await runInventory(userA,{summary:true});assert.notEqual(updated,a);assert.equal(updated[0].title,'Changed');
  assert.deepEqual(await runInventory(userA,{runId:'missing'}),[]);
 });
+
+test('summary file counts expire while detailed files and titles remain live',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'inventory-summary-'));t.after(()=>rm(root,{recursive:true,force:true}));
+ const run=join(root,'runs','project');await mkdir(join(run,'artifacts'),{recursive:true});
+ await writeFile(join(run,'brief.json'),JSON.stringify({title:'Initial',sessionId:'s'}));
+ await writeFile(join(run,'artifacts','one.jpg'),'image');
+ assert.equal((await runInventory(root,{summary:true}))[0].assetCount,1);
+ await writeFile(join(run,'artifacts','two.jpg'),'image');
+ await writeFile(join(run,'project-display.json'),JSON.stringify({title:'Updated'}));
+ const summary=(await runInventory(root,{summary:true}))[0];assert.equal(summary.title,'Updated');assert.equal(summary.assetCount,1);
+ assert.equal((await runInventory(root,{runId:'project'}))[0].assetCount,2);
+ const original=Date.now;t.mock.method(Date,'now',()=>original()+6000);
+ assert.equal((await runInventory(root,{summary:true}))[0].assetCount,2);
+});

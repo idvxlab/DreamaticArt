@@ -1,3 +1,4 @@
+import { cloudEnabled } from '../cloud-client';
 import { CompletionSummary } from "./CompletionSummary";
 import { useI18n } from "../i18n";
 import { ArrowUp, Bot, Check, ChevronDown, Circle, ExternalLink, ImagePlus, LoaderCircle, Paperclip, Square, WandSparkles, Wrench, X } from "lucide-react";
@@ -151,9 +152,15 @@ function ClarificationCard({ request, disabled, onSubmit, onDismiss }: { request
 }
 
 export function AgentPanel({ canSubmit, canResume = false, disabled = false, connected = false, timeline, workflow = [], streamingText, running, stopping, pendingAgentStatus, clarification, onSend, onStop, onAnswerClarification, onDismissClarification, onPreviewProject }: AgentPanelProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [text, setText] = useState("");
   const [images, setImages] = useState<PendingImage[]>([]);
+  useEffect(() => {
+    if (!window.dreamaticCloudDesktop || (!text.trim() && !images.length)) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [text, images.length]);
   const fileRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const followOutputRef = useRef(true);
@@ -216,7 +223,7 @@ export function AgentPanel({ canSubmit, canResume = false, disabled = false, con
   return (
     <aside className="agent-panel">
       <header className="agent-header">
-        <div><span className="agent-sigil"><WandSparkles size={16} /></span><span><strong>{t("Talk to Agent")}</strong><small><i /> {t(connected ? "Local service available" : "Connecting to local service…")}</small></span></div>
+        <div><span className="agent-sigil"><WandSparkles size={16} /></span><span><strong>{t("Talk to Agent")}</strong><small><i /> {cloudEnabled ? (connected ? (document.documentElement.lang.startsWith("zh") ? "云端服务可用" : "Cloud service available") : (document.documentElement.lang.startsWith("zh") ? "正在连接云端…" : "Connecting to cloud…")) : t(connected ? "Local service available" : "Connecting to local service…")}</small></span></div>
         <span className="agent-mode">{t("Auto workflow")}</span>
       </header>
       <div className="agent-scroll" ref={scrollRef} onScroll={(event) => {

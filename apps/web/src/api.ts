@@ -21,8 +21,9 @@ async function withResponseTimeout<T>(request: (signal: AbortSignal) => Promise<
 }
 
 const getCache = new Map<string, { etag: string; value: unknown }>();
+let cacheEpoch = 0;
 const getInFlight = new Map<string, Promise<unknown>>();
-export function resetApiCache(){getCache.clear();getInFlight.clear();}
+export function resetApiCache(){cacheEpoch++;getCache.clear();getInFlight.clear();}
 async function conditionalGet<T>(url: string): Promise<T> {
   const pending = getInFlight.get(url);
   if (pending) return pending as Promise<T>;
@@ -30,6 +31,7 @@ async function conditionalGet<T>(url: string): Promise<T> {
   try { return await request; } finally { if (getInFlight.get(url) === request) getInFlight.delete(url); }
 }
 async function fetchConditional<T>(url: string): Promise<T> {
+  const ticket = cacheEpoch;
   const cached = getCache.get(url);
   const result = await withResponseTimeout(async signal => {
     const response = await fetch(url, { signal, ...(cached ? { headers: { "If-None-Match": cached.etag } } : {}) });
@@ -37,7 +39,7 @@ async function fetchConditional<T>(url: string): Promise<T> {
   });
   const { response, value } = result;
   const etag = response.headers.get("etag");
-  if (etag) {
+  if (etag && ticket === cacheEpoch) {
     getCache.delete(url); getCache.set(url, { etag, value });
     while (getCache.size > 128) getCache.delete(getCache.keys().next().value!);
   }
@@ -114,9 +116,24 @@ export type WorkflowStreamMessage =
   | { type: "workflow_event"; event: Record<string, unknown> };
 
 export function streamWorkflow(runId: string, onEvent: (event: WorkflowStreamMessage) => void): () => void {
-  const source = new EventSource(`/api/runs/${encodeURIComponent(runId)}/workflow/stream`);
-  source.onmessage = message => onEvent(JSON.parse(message.data) as WorkflowStreamMessage);
-  return () => source.close();
+  let source: EventSource, disposed = false, failures = 0;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const connect = () => {
+    if (disposed) return;
+    source = new EventSource(`/api/runs/${encodeURIComponent(runId)}/workflow/stream`);
+    source.onopen = () => { failures = 0; };
+    // The server sends a fresh authoritative snapshot on every connection.
+    source.onmessage = message => {
+      if (disposed) return;
+      try { onEvent(JSON.parse(message.data) as WorkflowStreamMessage); } catch { /* Ignore malformed events; next snapshot restores state. */ }
+    };
+    source.onerror = () => {
+      source.close();
+      if (!disposed) retry = setTimeout(connect, Math.min(30_000, 1000 * 2 ** Math.min(failures++, 5)));
+    };
+  };
+  connect();
+  return () => { disposed = true; clearTimeout(retry); source.close(); };
 }
 
 export interface HealthView {
@@ -246,7 +263,7 @@ export async function downloadProject(runId: string, versionId?: string): Promis
   }
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  link.href = url; link.download = `${runId}.zip`; link.hidden = true;
+  link.href = url; link.download = `${runId}${versionId ? `-${versionId.slice(0,12)}` : ''}.zip`; link.hidden = true;
   document.body.appendChild(link); link.click(); link.remove();
   // Allow the browser to consume the blob before releasing it.
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
@@ -263,9 +280,10 @@ export async function publishProject(runId: string, creator: PublishCreator, ove
   return parse(await fetch(`/api/runs/${encodeURIComponent(runId)}/publish`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmed: true, creator, overwriteConfirmed, versionId, newPublicationConfirmed }) }));
 }
 
-export interface PortfolioResult { path: string; filename: string; pages: number; bytes: number; selected: number; warnings: string[]; sha256: string }
-export async function downloadPortfolio(runId: string): Promise<PortfolioResult> {
-  const result: PortfolioResult = await parse(await fetch(`/api/runs/${encodeURIComponent(runId)}/portfolio`, { method: "POST" }));
+export interface PortfolioResult { versionId?: string; path: string; filename: string; pages: number; bytes: number; selected: number; warnings: string[]; sha256: string }
+export async function downloadPortfolio(runId: string, versionId?: string): Promise<PortfolioResult> {
+  const result: PortfolioResult = await parse(await fetch(`/api/runs/${encodeURIComponent(runId)}/portfolio${versionId ? `?versionId=${encodeURIComponent(versionId)}` : ""}`, { method: "POST" }));
+  if (versionId && result.versionId !== versionId) throw new Error("PDF version mismatch. Please update the server and retry.");
   const response = await fetch(`/assets/${result.path.split("/").map(encodeURIComponent).join("/")}`);
   if (!response.ok || !response.headers.get("content-type")?.startsWith("application/pdf")) throw new Error("PDF download failed");
   const bytes = await response.arrayBuffer();
@@ -289,7 +307,28 @@ export async function getReferenceArticle(runId: string, fileId: string, signal:
   return parse(await fetch(`/api/runs/${encodeURIComponent(runId)}/references/read?id=${encodeURIComponent(fileId)}${refresh ? '&refresh=1' : ''}`, { signal, cache: 'no-store' }));
 }
 
-export async function uploadCanvasMedia(runId: string, file: File): Promise<void> {
+export async function uploadCanvasMedia(runId: string, file: File, options?: { signal: AbortSignal; onProgress: (fraction: number) => void }): Promise<void> {
+  if (options) {
+    await new Promise<void>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const abort = () => xhr.abort();
+      const finish = (error?: Error) => { options.signal.removeEventListener('abort', abort); error ? reject(error) : resolve(); };
+      xhr.open('POST', `/api/runs/${encodeURIComponent(runId)}/media?name=${encodeURIComponent(file.name)}`);
+      xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+      xhr.upload.onprogress = event => { if (event.lengthComputable) options.onProgress(event.loaded / event.total); };
+      xhr.onload = () => {
+        if (xhr.status === 401) window.dispatchEvent(new Event('cloud-session-expired'));
+        let code = 'Upload failed / 上传失败'; try { const data = JSON.parse(xhr.responseText); code = cloudMessage(data.code || data.error || code); } catch {}
+        finish(xhr.status >= 200 && xhr.status < 300 ? undefined : new Error(code));
+      };
+      xhr.onerror = () => finish(new Error('Upload failed. Check your connection. / 上传失败，请检查网络。'));
+      xhr.onabort = () => finish(new Error('Upload cancelled / 上传已取消'));
+      options.signal.addEventListener('abort', abort, {once:true});
+      if (options.signal.aborted) { finish(new Error('Upload cancelled / 上传已取消')); return; }
+      xhr.send(file);
+    });
+    return;
+  }
   await parse(await fetch(`/api/runs/${encodeURIComponent(runId)}/media?name=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file }));
 }
 

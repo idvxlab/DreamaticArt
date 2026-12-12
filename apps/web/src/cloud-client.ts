@@ -15,9 +15,15 @@ export interface CloudAccount {
     quota_available: number;
     review_required?: boolean;
 }
+let cloudConnectionAvailable = true;
+export function setCloudConnectionAvailable(available: boolean) { cloudConnectionAvailable = available; }
+export function assertCloudConnection() {
+    if (cloudEnabled && (!cloudConnectionAvailable || !navigator.onLine)) throw new Error(document.documentElement.lang.startsWith('zh') ? '连接暂时中断，请等待重连后重试。' : 'Connection interrupted. Wait for reconnection before trying again.');
+}
 export let cloudEnabled = false;
 export let cloudAccount: CloudAccount | undefined;
-export function setCloudAccount(account: CloudAccount | undefined, enabled = true) { cloudEnabled = enabled; cloudAccount = account; }
+let idempotencyOwner: string | undefined;
+export function setCloudAccount(account: CloudAccount | undefined, enabled = true) { if (account && idempotencyOwner !== account.id) { pendingKeys.clear(); idempotencyOwner = account.id; } cloudEnabled = enabled; cloudAccount = account; }
 const pendingKeys = new Map<string, string>();
 const messages: Record<string, [
     string,
@@ -62,7 +68,9 @@ export function assertCloudAllowance(allowReservedContinuation = false) {
     }
 }
 export async function appFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    const path = String(input), method = init?.method ?? 'GET';
+    const path = String(input), method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+    if (!['GET', 'HEAD'].includes(method)) assertCloudConnection();
+    if (typeof window !== 'undefined' && window.dreamaticCloudDesktop && !navigator.onLine && method !== 'GET') throw new Error(document.documentElement.lang.startsWith('zh') ? '当前离线，请连接网络后重试。' : 'You are offline. Reconnect before trying again.');
     const generation = method === 'POST' && (/\/sessions\/[^/]+\/messages$/.test(path) || /\/(solution-tasks|editor)(\/[^/]+\/retry)?$/.test(path) || /\/media\/edit$/.test(path));
     let fingerprint = '';
     if (cloudEnabled && generation) {

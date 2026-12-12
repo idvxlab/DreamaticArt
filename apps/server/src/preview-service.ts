@@ -1,3 +1,4 @@
+import { sendPrivateBytes } from './private-resource.js';
 import { randomBytes, createHash } from "node:crypto";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -72,8 +73,10 @@ export class PreviewService {
         const bytes = await readFile(await physicalRunFile(grant.runDir, path));
         if (createHash("sha256").update(bytes).digest("hex") !== grant.files.get(path)) throw new Error("Output changed after build");
         const document = /\.(?:pdf|docx?|pptx?|xlsx?|txt|md|csv)$/iu.test(path);
-        response.writeHead(200, { ...(document ? { "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(basename(path))}` } : {}), "Content-Type": HTML_CONTENT_TYPES[extname(path)] ?? "application/octet-stream", "Content-Length": bytes.length, "Content-Security-Policy": this.cloud ? "sandbox allow-scripts allow-downloads; " + HTML_PREVIEW_CSP : HTML_PREVIEW_CSP, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" });
-        response.end(request.method === "HEAD" ? undefined : bytes);
+        if (document) response.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(basename(path))}`);
+        response.setHeader('Content-Security-Policy', this.cloud ? 'sandbox allow-scripts allow-downloads; ' + HTML_PREVIEW_CSP : HTML_PREVIEW_CSP);
+        response.setHeader('X-Content-Type-Options', 'nosniff'); response.setHeader('Referrer-Policy', 'no-referrer');
+        await sendPrivateBytes(request, response, bytes, HTML_CONTENT_TYPES[extname(path)] ?? 'application/octet-stream');
       } catch { response.writeHead(404); response.end("Preview resource unavailable"); }
   }
   async close(): Promise<void> {

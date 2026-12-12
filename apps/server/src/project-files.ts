@@ -2,7 +2,7 @@ import { findSolutionVersion, readSolutionFile } from './solution-versions.js';
 import { readFile, readdir, realpath, stat, writeFile, rename, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { extname, join, relative, resolve, sep } from 'node:path';
-import { CONTEXT_FILES, CONTEXT_PROJECTIONS, hasUnifiedContext, readRunContext } from '@dreamatic/project-data';
+import { physicalRunFile, CONTEXT_FILES, CONTEXT_PROJECTIONS, hasUnifiedContext, readRunContext } from '@dreamatic/project-data';
 
 export interface ProjectFile {
   id: string;
@@ -177,6 +177,15 @@ export async function projectMediaCatalog(workspace: string, runId: string, ids:
   return [...catalog, ...media.filter(file => file !== undefined)];
 }
 
+/** Direct lookup for visible physical files, preserving virtual/context projections. */
+export async function projectMediaPath(workspace: string, id: string, fileId: string) {
+  const root = await rootPath(workspace, id);
+  if (!visible(fileId) || contextFile(fileId) || !/^(artifacts|final|inputs|references|research)\//.test(fileId)) return;
+  const path = await physicalRunFile(root, fileId);
+  if (!(await stat(path)).isFile()) throw new Error('Project file not found');
+  return path;
+}
+
 export async function projectFileContent(workspace: string, id: string, fileId: string): Promise<{ data: Buffer; kind: string; filename: string }> {
   if (fileId.startsWith('version:')) {
     const file = await versionMedia(workspace, id, fileId);
@@ -185,6 +194,8 @@ export async function projectFileContent(workspace: string, id: string, fileId: 
     if (bytes.length > 100 * 1024 * 1024) throw new Error('Version media exceeds 100 MB.');
     return { data: bytes, kind: file.kind, filename: file.path.split('/').at(-1)! };
   }
+  const direct = await projectMediaPath(workspace, id, fileId);
+  if (direct) return { data: await readFile(direct), kind: extname(direct).slice(1).toLowerCase(), filename: direct.split(/[\\/]/).at(-1)! };
   const root = await rootPath(workspace, id);
   const catalog = await projectFiles(workspace, id);
   const file = catalog.find(file => file.id === fileId && file.kind !== 'web');

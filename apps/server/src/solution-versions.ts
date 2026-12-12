@@ -1,6 +1,6 @@
 import { HTML_CONTENT_TYPES, physicalRunFile } from '@dreamatic/project-data';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { plannedWorks } from './design-videos.js';
 import { showcaseDirectionMarkdown, type ShowcaseDirection, type ShowcaseWork, validateShowcaseDirection, validateShowcaseHtml, type GeneratedShowcaseImage } from './showcase.js';
@@ -121,15 +121,33 @@ async function collectDelivery(root: string) {
   return { files, exhibitionStatus, heroId, images: ids.filter(id => generated[id]!.kind !== 'video').map(id => ({ id, path: generated[id]!.path })), videos: ids.filter(id => generated[id]!.kind === 'video').map(id => ({ id, path: generated[id]!.path, title: planned.find(w => w.id === id)?.introduction ?? id, ...(generated[id]!.posterPath ? {posterPath: generated[id]!.posterPath!} : {}) })), works: curated?.works, coverPath: generated[heroId]!.posterPath ?? generated[heroId]!.path };
 }
 
+const completedSnapshots = new Map<string, {paths: string[]; signature: string}>();
+async function snapshotSignature(root: string, paths: string[]) {
+  return JSON.stringify(await Promise.all(paths.map(async path => {
+    try {
+      const info = await stat(await physicalRunFile(root, path), {bigint:true});
+      return [path, String(info.dev), String(info.ino), String(info.size), String(info.mtimeNs), String(info.ctimeNs)];
+    } catch { return [path, 'missing']; }
+  })));
+}
+
 /** Import only completed deliveries. Layout and task state never determine version identity. */
 export async function snapshotCompletedDesign(workspace: string, runId: string) {
   const root = await optional(solutionProjectDirectory(workspace, runId));
   if (!root) return;
+  const prior = completedSnapshots.get(root);
+  if (prior && prior.signature === await snapshotSignature(root, prior.paths)) return;
+  completedSnapshots.delete(root);
   const stateBytes = await optional(read(root, 'run-state.json'));
   if (!stateBytes) return;
   const state = JSON.parse(stateBytes.toString('utf8'));
   if (state.status !== 'completed' || state.stages?.build !== 'completed') return;
+  const inputManifest = await optionalJson(root, manifestPath);
+  const inputPaths = [...new Set<string>([design, page, manifestPath, 'run-state.json', '.showcase-direction.json', 'pipeline-state.json', 'brief.json', exhibition,
+    ...(Array.isArray(inputManifest?.artifacts) ? inputManifest.artifacts.flatMap((asset: {path?: string; posterPath?: string}) => [asset?.path, asset?.posterPath].filter((value): value is string => typeof value === 'string')) : [])])];
+  const inputSignature = await snapshotSignature(root, inputPaths);
   const delivery = await collectDelivery(root).catch(() => undefined);
+  if (inputSignature !== await snapshotSignature(root, inputPaths)) return;
   if (!delivery || !(await read(root, 'run-state.json')).equals(stateBytes)) return;
   const files = Object.fromEntries([...delivery.files].map(([path, bytes]) => [path, hash(bytes)]));
   const id = hash(JSON.stringify(files));
@@ -143,6 +161,12 @@ export async function snapshotCompletedDesign(workspace: string, runId: string) 
     exhibitionStatus: delivery.exhibitionStatus, images: delivery.images, videos: delivery.videos, ...(delivery.videos.length && delivery.works ? {works:delivery.works} : {}), files
   };
   await publishVersion(root, version, delivery.files);
+  if (inputSignature !== await snapshotSignature(root, inputPaths)) return;
+  const paths = [...new Set([...inputPaths, ...delivery.files.keys(), `solution-versions/${version.id}/version.json`])];
+  const signature = await snapshotSignature(root, paths);
+  if (inputSignature !== await snapshotSignature(root, inputPaths)) return;
+  completedSnapshots.set(root, {paths, signature});
+  while (completedSnapshots.size > 128) completedSnapshots.delete(completedSnapshots.keys().next().value!);
 }
 
 async function publishVersion(root: string, version: SolutionVersion, files: Map<string, Buffer>, signal?: AbortSignal) {
@@ -216,6 +240,13 @@ async function readVerifiedSolutionFile(workspace: string, runId: string, id: st
   const bytes = await read(path, file);
   if (hash(bytes) !== version.files[file]) throw new Error('Version file changed');
   return { bytes, contentType: HTML_CONTENT_TYPES[extname(file).toLowerCase()] ?? 'text/plain; charset=utf-8' };
+}
+
+/** Resolve a committed resource; the HTTP sender verifies its digest before serving. */
+export async function solutionResource(workspace: string, runId: string, id: string, file: string) {
+  const { path, version } = await metadata(await solutionProjectDirectory(workspace, runId), id);
+  if (version.runId !== runId || !Object.hasOwn(version.files, file)) throw new Error('Unknown version file');
+  return { path: await physicalRunFile(path, file), digest: version.files[file]!, contentType: HTML_CONTENT_TYPES[extname(file).toLowerCase()] ?? 'text/plain; charset=utf-8' };
 }
 
 export async function findSolutionVersion(workspace: string, runId: string, id: string) {

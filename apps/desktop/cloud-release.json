@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "enabled": false,
+  "feed": "https://www.dreamatic.art/api/releases/cloud-desktop/",
+  "note": "Enable only after independent cloud release signing and acceptance. Never use the local-edition feed."
+}

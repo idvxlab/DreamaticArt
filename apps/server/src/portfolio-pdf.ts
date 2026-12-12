@@ -1,3 +1,4 @@
+import { findSolutionVersion, readSolutionFile, solutionWorks } from './solution-versions.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { extname, join, sep } from 'node:path';
@@ -13,7 +14,7 @@ const escape = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;'
 const jsonFile = async (root: string, path: string) => JSON.parse(await readFile(await physicalRunFile(root, path), 'utf8'));
 const busy = new Set<string>();
 export const portfolioInProgress = (): boolean => busy.size > 0;
-export interface PortfolioResult { path: string; filename: string; pages: number; bytes: number; selected: number; warnings: string[]; sha256: string }
+export interface PortfolioResult { versionId?: string; path: string; filename: string; pages: number; bytes: number; selected: number; warnings: string[]; sha256: string }
 
 async function browserExecutable(): Promise<string> {
   const configured = process.env.DREAMATIC_HTML_BROWSER_EXECUTABLE || process.env.DREAMATIC_DESKTOP_BROWSER;
@@ -113,7 +114,7 @@ async function validateLayout(page: Page): Promise<void> {
 
 /** Independent, local-only export. The original Builder checkpoint, HTML,
  * manifest and images are never mutated, even when rendering fails. */
-export async function generatePortfolio(workspace: string, runId: string): Promise<PortfolioResult> {
+export async function generatePortfolio(workspace: string, runId: string, options: { versionId?: string } = {}): Promise<PortfolioResult> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(runId)) throw new Error('Invalid run id');
   const runs = await realpath(join(workspace, 'runs'));
   const root = await realpath(join(runs, runId));
@@ -123,29 +124,48 @@ export async function generatePortfolio(workspace: string, runId: string): Promi
   let temporary: string | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   try {
+    const version = options.versionId === undefined ? undefined : await findSolutionVersion(workspace, runId, options.versionId);
+    if (options.versionId !== undefined && !version) throw new Error('Unknown solution version');
+    const versionWorks = version ? await solutionWorks(workspace, version) : [];
+    const readSource = async (path: string): Promise<Buffer> => {
+      if (!version) return readFile(await physicalRunFile(root, path));
+      if (path === 'artifacts/generated.json') return Buffer.from(JSON.stringify(Object.fromEntries([
+        ...version.images.map(image => [image.id, { ...image, digest:version.files[image.path] }]),
+        ...(version.videos ?? []).map(video => [video.id,{...video,kind:'video',digest:version.files[video.path],posterDigest:video.posterPath ? version.files[video.posterPath] : undefined}]),
+      ])));
+      if (path === 'artifacts/artifact-manifest.json') return Buffer.from(JSON.stringify({presentation:{entry:version.showcasePath}}));
+      if (path === '.showcase-direction.json') {
+        const design = (await readSource('design.md')).toString('utf8');
+        const fallback = fallbackDirection(plannedImages(design));
+        return Buffer.from(JSON.stringify({direction:{heroId:version.heroId,works:versionWorks.length ? versionWorks : fallback.works,markdown:version.exhibitionPath ? (await readSource(version.exhibitionPath)).toString('utf8') : fallback.markdown}}));
+      }
+      const source = path === 'design.md' ? version.designPath : path;
+      return (await readSolutionFile(workspace, runId, version.id, source)).bytes;
+    };
+    const sourceJson = async (path: string) => JSON.parse((await readSource(path)).toString('utf8'));
     const state = await jsonFile(root, 'run-state.json');
-    if (state.stages?.build !== 'completed') throw new Error('PDF requires a completed Builder project');
-    const design = await readFile(await physicalRunFile(root, 'design.md'), 'utf8');
+    if (!version && state.stages?.build !== 'completed') throw new Error('PDF requires a completed Builder project');
+    const design = (await readSource('design.md')).toString('utf8');
     if (!design.trim()) throw new Error('design.md is empty');
     const images = plannedImages(design);
-    const generated: Record<string, GeneratedShowcaseImage> = await jsonFile(root, 'artifacts/generated.json');
-    const manifest = await jsonFile(root, 'artifacts/artifact-manifest.json');
+    const generated: Record<string, GeneratedShowcaseImage> = await sourceJson('artifacts/generated.json');
+    const manifest = await sourceJson('artifacts/artifact-manifest.json');
     const warnings: string[] = [];
     let direction: ShowcaseDirection;
     let savedDirection: { direction: ShowcaseDirection; assets?: Record<string, GeneratedShowcaseImage> } | undefined;
     try {
-      savedDirection = await jsonFile(root, '.showcase-direction.json');
+      savedDirection = await sourceJson('.showcase-direction.json');
       direction = savedDirection!.direction;
       if (savedDirection?.assets && images.some(image => savedDirection!.assets![image.id]?.digest !== generated[image.id]?.digest || savedDirection!.assets![image.id]?.path !== generated[image.id]?.path)) throw new Error('Saved exhibition direction belongs to different generated images');
     }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      direction = manifest.showcase?.works ? { heroId: manifest.showcase.heroId, works: manifest.showcase.works, markdown: await readFile(await physicalRunFile(root, 'showcase.md'), 'utf8') } : fallbackDirection(images);
+      direction = manifest.showcase?.works ? { heroId: manifest.showcase.heroId, works: manifest.showcase.works, markdown: (await readSource('showcase.md')).toString('utf8') } : fallbackDirection(images);
       warnings.push('Historical project: using manifest or inferred narrative because the saved exhibition direction is unavailable');
     }
     if (!direction || !Array.isArray(direction.works) || !direction.works.length || typeof direction.heroId !== 'string' || typeof direction.markdown !== 'string' || new Set(direction.works.map(work => work.id)).size !== direction.works.length || direction.works.some(work => !images.some(image => image.id === work.id) || [work.role, work.section, work.purpose].some(value => typeof value !== 'string'))) throw new Error('Invalid saved exhibition direction');
     const htmlPath = manifest.presentation?.entry || 'artifacts/00-gallery.html';
-    const html = await readFile(await physicalRunFile(root, htmlPath), 'utf8');
+    const html = (await readSource(htmlPath)).toString('utf8');
     browser = await chromium.launch({ executablePath: await browserExecutable(), headless: true });
     const context = await browser.newContext({ viewport: { width: 1120, height: 790 }, serviceWorkers: 'block' });
     // Export runs without network access or access to local files from HTML.
@@ -155,8 +175,8 @@ export async function generatePortfolio(workspace: string, runId: string): Promi
     await page.addInitScript(() => { window.open = () => null; });
     const theme = await showcaseTheme(page, html, `${direction.markdown}\n${design}`);
     const works: PortfolioWork[] = [];
-    const snapshot = new Map<string, string>([['artifacts/artifact-manifest.json', hash(await readFile(await physicalRunFile(root, 'artifacts/artifact-manifest.json')))], ['design.md', hash(design)], [htmlPath, hash(html)], ['artifacts/generated.json', hash(await readFile(await physicalRunFile(root, 'artifacts/generated.json')))]]);
-    if (savedDirection) snapshot.set('.showcase-direction.json', hash(await readFile(await physicalRunFile(root, '.showcase-direction.json'))));
+    const snapshot = new Map<string, string>([['artifacts/artifact-manifest.json', hash(await readSource('artifacts/artifact-manifest.json'))], ['design.md', hash(design)], [htmlPath, hash(html)], ['artifacts/generated.json', hash(await readSource('artifacts/generated.json'))]]);
+    if (savedDirection) snapshot.set('.showcase-direction.json', hash(await readSource('.showcase-direction.json')));
     let totalBytes = 0;
     for (const item of direction.works) {
       const original = generated[item.id], image = images.find(image => image.id === item.id)!;
@@ -164,7 +184,7 @@ export async function generatePortfolio(workspace: string, runId: string): Promi
       if (original?.kind === 'video') image.introduction = `Video · ${image.introduction}`;
       if (!asset || !/^artifacts\/[a-zA-Z0-9_-]+\.(png|jpe?g|webp|gif)$/i.test(asset.path)) { warnings.push(`Unavailable image omitted: ${item.id}`); continue; }
       let bytes: Buffer;
-      try { bytes = await readFile(await physicalRunFile(root, asset.path)); }
+      try { bytes = await readSource(asset.path); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') { warnings.push(`Missing image omitted: ${item.id}`); continue; } throw error; }
       if (hash(bytes) !== asset.digest) throw new Error(`Generated image changed: ${item.id}`);
       if (bytes.length > 80 * 1024 * 1024) { warnings.push(`Oversized image omitted (80 MB limit): ${item.id}`); continue; }
@@ -213,18 +233,18 @@ export async function generatePortfolio(workspace: string, runId: string): Promi
     const embedded = /\/FontFile[23]?\b/.test(raw) || (/\/Subtype\s*\/Type3\b/.test(raw) && /\/CharProcs\b/.test(raw) && /\/ToUnicode\b/.test(raw));
     if (!raw.startsWith('%PDF-') || !raw.trimEnd().endsWith('%%EOF') || pages !== plan.pages.length || !embedded) throw new Error(`PDF output verification failed: ${pages}/${plan.pages.length} pages, embedded fonts=${embedded}, complete=${raw.trimEnd().endsWith('%%EOF')}`);
     // A concurrent rebuild may invalidate the source while Chromium is working.
-    if ((await jsonFile(root, 'run-state.json')).stages?.build !== 'completed') throw new Error('Build changed during PDF export');
-    for (const [path, digest] of snapshot) if (hash(await readFile(await physicalRunFile(root, path))) !== digest) throw new Error(`Source changed during PDF export: ${path}`);
+    if (!version && (await jsonFile(root, 'run-state.json')).stages?.build !== 'completed') throw new Error('Build changed during PDF export');
+    for (const [path, digest] of snapshot) if (hash(await readSource(path)) !== digest) throw new Error(`Source changed during PDF export: ${path}`);
     const artifacts = await realpath(join(root, 'artifacts'));
     if (!artifacts.startsWith(`${root}${sep}`)) throw new Error('Invalid artifacts directory');
     temporary = await mkdtemp(join(artifacts, '.portfolio-'));
     await writeFile(join(temporary, 'portfolio.pdf'), bytes, { flag: 'wx' });
-    await writeFile(join(temporary, 'curation.json'), JSON.stringify({ ...plan, sources: Object.fromEntries(snapshot), fonts: fonts.map(font => font.familyName), sha256: hash(bytes) }, null, 2), { flag: 'wx' });
+    await writeFile(join(temporary, 'curation.json'), JSON.stringify({ ...plan, ...(version ? { solutionVersionId: version.id } : {}), sources: Object.fromEntries(snapshot), fonts: fonts.map(font => font.familyName), sha256: hash(bytes) }, null, 2), { flag: 'wx' });
     // Self-contained print proof supports offline inspection and future reprints.
     await writeFile(join(temporary, 'print.html'), printDocument, { flag: 'wx' });
     const directory = `portfolio-${randomUUID()}`;
     await rename(temporary, join(artifacts, directory)); temporary = undefined;
-    return { path: `runs/${runId}/artifacts/${directory}/portfolio.pdf`, filename: `${runId}-portfolio.pdf`, pages, bytes: bytes.length, selected: plan.selected.length, warnings: plan.warnings, sha256: hash(bytes) };
+    return { ...(version ? {versionId:version.id} : {}), path: `runs/${runId}/artifacts/${directory}/portfolio.pdf`, filename: `${runId}${version ? `-${version.id.slice(0,12)}` : ''}-portfolio.pdf`, pages, bytes: bytes.length, selected: plan.selected.length, warnings: plan.warnings, sha256: hash(bytes) };
   } finally {
     busy.delete(root);
     await browser?.close().catch(() => undefined);

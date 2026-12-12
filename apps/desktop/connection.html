@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>DreamaticArt</title>
+  <link rel="stylesheet" href="connection.css">
+  <script src="connection.js" defer></script>
+</head>
+<body>
+  <header class="window-header"><span>DreamaticArt</span><button id="language" type="button" aria-label="Switch language">EN</button></header>
+  <main class="startup" aria-busy="true">
+    <div class="brand"><img src="assets/icon.svg" width="80" height="80" alt=""><span class="wordmark">Dreamatic<span>Art</span></span></div>
+    <div class="status" role="status" aria-live="polite" aria-atomic="true">
+      <div class="indicator" aria-hidden="true"><span class="spinner"></span><span class="error-icon">!</span><span class="upgrade-icon">↑</span></div>
+      <h1 id="title">正在连接云端工作台</h1>
+      <p id="description">稍等片刻，即将进入你的设计空间。</p>
+    </div>
+    <div class="actions"><button id="retry" class="primary" type="button" hidden>重新连接</button><button id="website" class="secondary" type="button" hidden>访问官网</button></div>
+  </main>
+  <footer><span class="cloud-mark" aria-hidden="true"></span><span id="footer">设计在云端，灵感在此刻。</span></footer>
+</body>
+</html>

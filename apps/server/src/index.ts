@@ -1,19 +1,19 @@
+import { sendPrivateBytes, sendPrivateFile } from './private-resource.js';
 import { CloudRuntime } from './cloud-runtime.js';
 import { CloudError } from './cloud-store.js';
 import { cloudContext, safeCloudPath } from './cloud-policy.js';
 import { createDesktopUpdateGate } from './update/desktop-gate.mjs';
 import { classifySolutionIntent } from './solution-intent.js';
 import { listSolutionTasks, projectSolutionTasksInProgress, solutionTaskAction, solutionTasksInProgress, stopSolutionTasks, submitSolutionTask } from './solution-tasks.js';
-import { getFinalSolutionId, listSolutionVersions, readSolutionFile, setFinalSolutionId } from './solution-versions.js';
+import { getFinalSolutionId, listSolutionVersions, solutionResource, setFinalSolutionId } from './solution-versions.js';
 import { finalizeImageEdit } from './image-edit-output.js';
 import { preflightImageEdit } from './image-edit.js';
 import { submitEditorTask, listEditorTasks, cancelEditorTask, waitEditorTask, editorTasksInProgress, stopEditorTasks, type EditorInput } from './editor.js';
 import { randomUUID as editorUUID } from 'node:crypto';
 import { imageEditSettings } from './image-edit.js';
 import { uploadProjectMedia } from "./media-upload.js";
-import { mediaRange } from "./media-range.js";
 import { readProjectReference } from "./reference-reader.js";
-import { projectFiles, projectFileContent, renameProjectMedia } from "./project-files.js";
+import { projectFiles, projectMediaPath, projectFileContent, renameProjectMedia } from "./project-files.js";
 import { publicWorkflowData } from './workflow-data.js';
 import { openProjectAssets, localFolderRequest } from "./open-assets.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -401,7 +401,7 @@ async function handleScopedRequest(request: IncomingMessage, response: ServerRes
     }
     const portfolioMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/portfolio$/);
     if (request.method === "POST" && portfolioMatch?.[1]) {
-      json(response, 201, await generatePortfolio(workspaceDir, decodeURIComponent(portfolioMatch[1])));
+      json(response, 201, await generatePortfolio(workspaceDir, decodeURIComponent(portfolioMatch[1]), url.searchParams.has('versionId') ? { versionId: url.searchParams.get('versionId')! } : {}));
       return;
     }
     const exportMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/export$/);
@@ -457,31 +457,16 @@ async function handleScopedRequest(request: IncomingMessage, response: ServerRes
       return;
     }
     const versionMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/versions(?:\/([^/]+)\/files\/(.+))?$/);
-    if (request.method === 'GET' && versionMatch?.[1]) {
+    if (['GET', 'HEAD'].includes(request.method ?? '') && versionMatch?.[1]) {
       const runId = decodeURIComponent(versionMatch[1]);
       if (!versionMatch[2]) {
         conditionalJson(request, response, await listSolutionVersions(workspaceDir, runId));
       } else {
-        const file = await readSolutionFile(workspaceDir, runId, versionMatch[2], decodeURIComponent(versionMatch[3]!));
-        const video = file.contentType.startsWith('video/');
-        const header = video && request.headers.range;
-        const range = header ? mediaRange(header, file.bytes.length) : undefined;
-        if (header && !range) {
-          response.writeHead(416, { 'Content-Range': `bytes */${file.bytes.length}` });
-          response.end();
-          return;
-        }
-        const bytes = range ? file.bytes.subarray(range.start, range.end + 1) : file.bytes;
-        response.writeHead(range ? 206 : 200, {
-          'Content-Type': file.contentType,
-          'Content-Length': bytes.length,
-          ...(video ? { 'Accept-Ranges': 'bytes' } : {}),
-          ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${file.bytes.length}` } : {}),
-          'X-Content-Type-Options': 'nosniff',
-          'Content-Security-Policy': "sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'",
-          'Referrer-Policy': 'no-referrer',
-        });
-        response.end(bytes);
+        const file = await solutionResource(workspaceDir, runId, versionMatch[2], decodeURIComponent(versionMatch[3]!));
+        response.setHeader('X-Content-Type-Options', 'nosniff');
+        response.setHeader('Content-Security-Policy', "sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'");
+        response.setHeader('Referrer-Policy', 'no-referrer');
+        await sendPrivateFile(request, response, file.path, file.contentType, file.digest);
       }
       return;
     }
@@ -571,21 +556,29 @@ async function handleScopedRequest(request: IncomingMessage, response: ServerRes
       return;
     }
     const filesMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/files(?:\/(content))?$/);
-    if (request.method === "GET" && filesMatch?.[1]) {
+    if (["GET", "HEAD"].includes(request.method ?? "") && filesMatch?.[1]) {
       const runId = decodeURIComponent(filesMatch[1]);
       if (!filesMatch[2]) conditionalJson(request, response, await projectFiles(workspaceDir, runId));
       else {
-        const file = await projectFileContent(workspaceDir, runId, url.searchParams.get("id") ?? "");
-        const video = ["mp4", "webm", "mov"].includes(file.kind);
-        const range = video && request.headers.range ? mediaRange(request.headers.range, file.data.length) : undefined;
-        if (video && request.headers.range && !range) {
-          response.writeHead(416, { "Content-Range": `bytes */${file.data.length}` }); response.end(); return;
+        const id = url.searchParams.get('id') ?? '';
+        response.setHeader('Content-Security-Policy', "sandbox; script-src 'none'; object-src 'none'; form-action 'none'");
+        response.setHeader('X-Content-Type-Options', 'nosniff');
+        const direct = await projectMediaPath(workspaceDir, runId, id);
+        if (direct) {
+          response.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(direct.split(/[\\/]/).at(-1)!)}`);
+          await sendPrivateFile(request, response, direct, CONTENT_TYPES.get(extname(direct).toLowerCase()) ?? 'application/octet-stream');
+        } else if (id.startsWith('version:')) {
+          const match = /^version:([a-f0-9]{64}):(.+)$/.exec(id);
+          if (!match) throw new Error('Unknown version media');
+          const file = await solutionResource(workspaceDir, runId, match[1]!, match[2]!);
+          if (!/^(image|video)\//.test(file.contentType)) throw new Error('Version media not found');
+          response.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(match[2]!.split('/').at(-1)!)}`);
+          await sendPrivateFile(request, response, file.path, file.contentType, file.digest, 100 * 1024 * 1024);
+        } else {
+          const file = await projectFileContent(workspaceDir, runId, id);
+          response.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(file.filename)}`);
+          await sendPrivateBytes(request, response, file.data, CONTENT_TYPES.get(`.${file.kind}`) ?? 'application/octet-stream');
         }
-        const data = range ? file.data.subarray(range.start, range.end + 1) : file.data;
-        response.writeHead(range ? 206 : 200, { "Content-Type": CONTENT_TYPES.get(`.${file.kind}`) ?? "application/octet-stream", "Content-Length": data.length,
-          ...(video ? { "Accept-Ranges": "bytes" } : {}), ...(range ? { "Content-Range": `bytes ${range.start}-${range.end}/${file.data.length}` } : {}),
-          "Content-Security-Policy": `${["html", "htm", "svg"].includes(file.kind) ? "sandbox; " : ""}script-src 'none'; object-src 'none'; form-action 'none'`, "X-Content-Type-Options": "nosniff", "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(file.filename)}` });
-        response.end(data);
       }
       return;
     }
@@ -618,7 +611,7 @@ async function handleScopedRequest(request: IncomingMessage, response: ServerRes
       json(response, 200, await writeCanvasState(workspaceDir, decodeURIComponent(canvasMatch[1]), await body(request)));
       return;
     }
-    if (request.method === "GET" && url.pathname.startsWith("/assets/")) {
+    if (["GET", "HEAD"].includes(request.method ?? "") && url.pathname.startsWith("/assets/")) {
       const assetPath = decodeURIComponent(url.pathname.slice("/assets/".length));
       const path = resolveAsset(assetPath, workspaceDir);
       if (/^runs[/\\][^/\\]+[/\\]solution-(?:tasks|versions)(?:[/\\]|$)/u.test(path.slice(workspaceDir.length + 1))) {
@@ -630,18 +623,8 @@ async function handleScopedRequest(request: IncomingMessage, response: ServerRes
         const preview = await previews.open(page[1]!, page[2]!).catch(() => undefined);
         if (preview) { cloud?.issuePreview(request,response,preview.url); response.writeHead(302, { Location: preview.url }); response.end(); return; }
       }
-      const info = await stat(path);
-      const video = /\.(mp4|webm|mov)$/i.test(path);
-      const range = video && request.headers.range ? mediaRange(request.headers.range, info.size) : undefined;
-      if (video && request.headers.range && !range) { response.writeHead(416, { 'Content-Range': `bytes */${info.size}`, 'Accept-Ranges': 'bytes' }); response.end(); return; }
-      response.writeHead(range ? 206 : 200, {
-        "Content-Type": CONTENT_TYPES.get(extname(path).toLowerCase()) ?? "application/octet-stream",
-        "Content-Length": range ? range.end - range.start + 1 : info.size,
-        ...(video ? { 'Accept-Ranges': 'bytes' } : {}),
-        ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${info.size}` } : {}),
-        ...([".html", ".svg"].includes(extname(path).toLowerCase()) ? { "Content-Security-Policy": "script-src 'none'; object-src 'none'; form-action 'none'" } : {}),
-      });
-      createReadStream(path, range ? {start:range.start,end:range.end} : {}).pipe(response);
+      if ([".html", ".svg"].includes(extname(path).toLowerCase())) response.setHeader('Content-Security-Policy', "script-src 'none'; object-src 'none'; form-action 'none'");
+      await sendPrivateFile(request, response, path, CONTENT_TYPES.get(extname(path).toLowerCase()) ?? 'application/octet-stream');
       return;
     }
 
@@ -656,7 +639,13 @@ async function handleScopedRequest(request: IncomingMessage, response: ServerRes
     const exists = await stat(staticPath).then(() => true).catch(() => false);
     if (!exists) staticPath = join(webDist, "index.html");
     const content = await readFile(staticPath);
-    response.writeHead(200, { "Content-Type": CONTENT_TYPES.get(extname(staticPath)) ?? "application/octet-stream" });
+    // Only existing, fingerprinted build assets are public and immutable.
+    // HTML, SPA fallbacks and all private application data retain no-store.
+    const immutable = exists && /^ui\/[^/]+-[A-Za-z0-9_-]{8,}\.(?:js|css)$/.test(requested);
+    response.writeHead(200, {
+      "Content-Type": CONTENT_TYPES.get(extname(staticPath)) ?? "application/octet-stream",
+      "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "private, no-store",
+    });
     response.end(content);
   } catch (error) {
     if (response.headersSent) { response.destroy(); return; }

@@ -51,7 +51,7 @@ npm start
 
 Open **http://localhost:4310** and configure your reasoning and image providers in **Settings**. For environment-based setup, see [`.env.example`](.env.example). Project data is stored in `./workspace` by default. Set `DREAMATIC_WORKSPACE` to use another location.
 
-For Electron, use `npm run desktop` on Apple Silicon macOS or `npm run desktop:win` on Windows x64.
+The new cloud desktop client uses `npm run desktop` on macOS or Windows. It connects to the official cloud studio, requires a Cloud account, and does not start a local generation service. Cloud desktop uses a separate application identity and data directory; existing local projects are preserved. See [cloud desktop development and release notes](docs/DESKTOP-CLOUD.md).
 
 ## Development
 
@@ -70,4 +70,4 @@ Created by [Intelligent Design & Innovation Lab](https://idvxlab.com/).
 
 ## Desktop automatic updates
 
-Windows and macOS applications provide a separate **Settings → System updates** tab. See [desktop automatic updates](docs/AUTO-UPDATE.md) for signing, release assets and recovery. Source Web/dev installations retain the original startup and manual maintenance workflow.
+The new cloud desktop client exposes **Check for updates** in the application menu. Its independent update channel is disabled until signed release acceptance; it never installs local-edition updates. See [cloud desktop notes](docs/DESKTOP-CLOUD.md). The previous local edition is documented in [desktop automatic updates](docs/AUTO-UPDATE.md). Source Web/dev installations retain their existing workflow.

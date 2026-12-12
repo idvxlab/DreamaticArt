@@ -13,10 +13,17 @@ export function WorkspaceFileList({ runId, files, selected, title, scopeLabel, e
   const input = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
   const [uploading, setUploading] = useState(false);
+  const uploadController = useRef<AbortController | undefined>(undefined);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const uploadLock = useRef(false);
   const [dragOverUpload, setDragOverUpload] = useState(false);
   const [uploadMessage, setUploadMessage] = useState<string>();
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; uploadController.current?.abort(); }; }, []);
+  useEffect(() => {
+    if (!uploading || !window.dreamaticCloudDesktop) return;
+    const warn = (event: BeforeUnloadEvent) => {event.preventDefault();event.returnValue='';};
+    window.addEventListener('beforeunload',warn);return () => window.removeEventListener('beforeunload',warn);
+  }, [uploading]);
   async function upload(selected: FileList | null) {
     if (!selected?.length || !runId || uploadLock.current) return;
     const batch = [...selected];
@@ -26,8 +33,12 @@ export function WorkspaceFileList({ runId, files, selected, title, scopeLabel, e
     if (batch.some(file => file.size > 100 * 1024 * 1024)) { setUploadMessage('Each media file must be 100 MB or smaller.'); return; }
     uploadLock.current = true;
     setUploading(true); setUploadMessage(undefined);
+    const controller = new AbortController(); uploadController.current = controller; setUploadProgress(0);
     try {
-      for (const file of batch) await uploadCanvasMedia(runId, file);
+      for (let index = 0; index < batch.length; index++) {
+        if (controller.signal.aborted) break;
+        await uploadCanvasMedia(runId, batch[index]!, window.dreamaticCloudDesktop ? { signal: controller.signal, onProgress: fraction => { if (mounted.current) setUploadProgress(Math.round(100 * (index + fraction) / batch.length)); } } : undefined);
+      }
     } catch (error) { if (mounted.current) setUploadMessage(error instanceof Error ? error.message : 'Media upload failed. Please try again.'); }
     finally { uploadLock.current = false; if (mounted.current) { setUploading(false); onRetry(); } }
   }
@@ -54,7 +65,7 @@ export function WorkspaceFileList({ runId, files, selected, title, scopeLabel, e
         </span>
       </button>
       {uploadMessage && <p className="canvas-upload-feedback" role="alert">{t(uploadMessage)}</p>}
-      {uploading && <span className="canvas-upload-feedback" role="status">{t('Uploading…')}</span>}
+      {uploading && <span className="canvas-upload-feedback" role="status">{t('Uploading…')}{window.dreamaticCloudDesktop && <><progress aria-label="Upload progress / 上传进度" max={100} value={uploadProgress}/><span>{uploadProgress}%</span><button type="button" onClick={()=>uploadController.current?.abort()}>{document.documentElement.lang.startsWith('zh') ? '取消上传' : 'Cancel upload'}</button></>}</span>}
     </div>}
     <div className="workspace-file-scroll">
     {loading && <p role="status">{t('Loading files…')}</p>}

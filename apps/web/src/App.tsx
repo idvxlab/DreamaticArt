@@ -98,7 +98,10 @@ export function App() {
   const toolVisible = view === 'preview' ? previewPanelOpen : panelOpen;
   const setToolOpen = (open: boolean) => view === 'preview' ? setPreviewPanelOpen(open) : setPanelOpen(open);
   const conversationView = view === 'overview' || view === 'preview';
-  const [projectPanelOpen, setProjectPanelOpen] = useState(true);
+  const [projectPanelOpen, setProjectPanelOpen] = useState(() => {
+    try { return !window.dreamaticCloudDesktop || localStorage.getItem(`desktop-sidebar:${cloudAccount?.id}`) !== 'closed'; } catch { return true; }
+  });
+  useEffect(() => { if (window.dreamaticCloudDesktop && cloudAccount) { try { localStorage.setItem(`desktop-sidebar:${cloudAccount.id}`, projectPanelOpen ? 'open' : 'closed'); } catch {} } }, [projectPanelOpen]);
   const [navigationOpen, setNavigationOpen] = useState(false);
   const toolPanel = useToolPanelWidth(shellRef, projectPanelOpen);
   const navigationVisible = toolPanel.viewportWidth >= 1280 ? projectPanelOpen : navigationOpen;
@@ -214,10 +217,16 @@ export function App() {
     [activeRunId, assets],
   );
 
+  useEffect(() => {
+    if (cloudEnabled) window.dispatchEvent(new CustomEvent('cloud-workspace-status', {detail:Boolean(connectionError)}));
+    return () => { if (cloudEnabled) window.dispatchEvent(new CustomEvent('cloud-workspace-status', {detail:false})); };
+  }, [connectionError]);
+  const workspaceLoading = useRef(false);
   const loadWorkspace = useCallback(async () => {
+    if (workspaceLoading.current) return;
+    workspaceLoading.current = true;
     setLoading(true);
-    setConnectionError(undefined);
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         const [existing, loadedRuns, initialAssets, runtimeHealth] = await Promise.all([listSessions(), listRuns(), listAssets(), getHealth()]);
         const next = existing;
@@ -225,24 +234,29 @@ export function App() {
         setSessions(next);
         setRuns(existingRuns);
         setSelection(current => {
-          const run = existingRuns.find(run => run.id === current.runId) ?? existingRuns[0];
+          let recent: string | null = null;
+          try { if (window.dreamaticCloudDesktop && cloudAccount) recent = localStorage.getItem(`desktop-recent:${cloudAccount.id}`); } catch {}
+          const run = existingRuns.find(run => run.id === current.runId) ?? existingRuns.find(run => run.id === recent) ?? existingRuns[0];
           const session = next.find(session => session.id === current.sessionId && (session.projectId === run?.id || session.id === run?.sessionId))
             ?? next.find(session => session.id === run?.sessionId || session.projectId === run?.id);
           return { runId: run?.id, sessionId: session?.id };
         });
         setAssets(initialAssets);
         setHealth(runtimeHealth);
+        setConnectionError(undefined);
+        workspaceLoading.current = false;
         workspaceReady.current = true;
         setLoading(false);
         return;
       } catch (error) {
-        if (attempt < 19) {
-          await pause(500);
+        if (attempt < 2) {
+          await pause(1000 * 2 ** attempt);
           continue;
         }
         setConnectionError(error instanceof Error ? error.message : String(error));
       }
     }
+    workspaceLoading.current = false;
     setLoading(false);
   }, []);
 
@@ -261,11 +275,21 @@ export function App() {
       if (disposed || fetching) return;
       fetching = true;
       try {
-        const [nextRuns, nextAssets, nextSessions, detail] = await Promise.all([
+        const results = await Promise.allSettled([
           listRuns(), activeRunId ? listRunAssets(activeRunId) : listAssets(), listSessions(),
-          activeRunId ? getRun(activeRunId).catch(() => undefined) : Promise.resolve(undefined),
+          activeRunId ? getRun(activeRunId) : Promise.resolve(undefined), getHealth(),
         ]);
         if (disposed || epoch !== selectionEpoch.current) return;
+        const [runResult, assetResult, sessionResult, detailResult, healthResult] = results;
+        setHealth(healthResult.status === 'fulfilled' ? healthResult.value : undefined);
+        if (runResult.status === 'rejected' || assetResult.status === 'rejected' || sessionResult.status === 'rejected' || detailResult.status === 'rejected' || healthResult.status === 'rejected') {
+          if (runResult.status === 'fulfilled') setRuns(runResult.value);
+          if (assetResult.status === 'fulfilled') setAssets(assetResult.value);
+          if (sessionResult.status === 'fulfilled') setSessions(sessionResult.value);
+          throw new Error('Some project data could not be synchronized. Retrying automatically.');
+        }
+        const nextRuns = runResult.value, nextAssets = assetResult.value, nextSessions = sessionResult.value;
+        const detail = detailResult.status === 'fulfilled' ? detailResult.value : undefined;
         const recovering = !workspaceReady.current;
         setRuns(nextRuns.map((run) => run.id === detail?.id ? detail : run));
         setAssets(nextAssets);
@@ -282,13 +306,15 @@ export function App() {
       } catch (error) { if (!disposed && epoch === selectionEpoch.current) setConnectionError(error instanceof Error ? error.message : String(error)); }
       finally {
         fetching = false;
-        if (!disposed) timer = setTimeout(() => void refresh(), document.hidden ? 60_000 : agentRunning ? 3_000 : 15_000);
+        if (!disposed) timer = setTimeout(() => void refresh(), document.hidden ? 60_000 : agentRunning ? 5_000 : 30_000);
       }
     };
     const wake = () => { clearTimeout(timer); void refresh(); };
     void refresh();
     document.addEventListener("visibilitychange", wake);
-    return () => { disposed = true; clearTimeout(timer); document.removeEventListener("visibilitychange", wake); };
+    window.addEventListener("cloud-reconnect", wake);
+    window.addEventListener("online", wake);
+    return () => { disposed = true; clearTimeout(timer); document.removeEventListener("visibilitychange", wake); window.removeEventListener("cloud-reconnect", wake); window.removeEventListener("online", wake); };
   }, [activeId, activeRunId, agentRunning]);
 
   useEffect(() => {
@@ -332,6 +358,11 @@ export function App() {
     return () => window.removeEventListener('cloud-project-busy', busy);
   }, []);
 
+  useEffect(() => window.dreamaticCloudDesktop?.onCommand(action => {
+    if (action === 'new-project' && !creating) void addSession();
+    if (action === 'search') document.querySelector<HTMLInputElement>('.search-box input')?.focus();
+  }));
+
   async function addSession() {
     if (creating) return;
     const epoch = selectionEpoch.current;
@@ -371,6 +402,7 @@ export function App() {
   }
 
   async function selectProject(runId: string) {
+    if (window.dreamaticCloudDesktop && cloudAccount) { try { localStorage.setItem(`desktop-recent:${cloudAccount.id}`, runId); } catch {} }
     if (runId === activeRunId) {
       setNavigationOpen(false);
       return;
@@ -631,7 +663,7 @@ export function App() {
 
       </section>
       <aside className={`workbench-tools${view === 'canvas' ? ' solution-library-open' : ''}`} id="workbench-tools" hidden={!toolVisible} aria-label={t("Workbench tools")}>
-      <div className="conversation-container" hidden={!conversationView}><AgentPanel canSubmit={canSubmitInstruction} onPreviewProject={() => navigate("preview")} canResume={["interrupted", "waiting_for_images"].includes(activeRun?.status ?? "")} connected={Boolean(health?.ok && !connectionError)} disabled={!activeRun || !activeId || loading || creating} timeline={activeRun?.activity ?? timeline} workflow={activeRun ? workflow : []} streamingText={streamingText} running={agentRunning} stopping={stopping} pendingAgentStatus={pendingAgentStatus} clarification={visibleClarification} onSend={(text, images, accepted) => void send(text, images, undefined, accepted)} onStop={() => void stopAgent()} onAnswerClarification={answerClarification} onDismissClarification={() => { if (visibleClarification) setAnsweredClarificationId(visibleClarification.id); setLiveClarification(undefined); }} /></div>
+      <div className="conversation-container" hidden={!conversationView}><AgentPanel canSubmit={canSubmitInstruction} onPreviewProject={() => navigate("preview")} canResume={["interrupted", "waiting_for_images"].includes(activeRun?.status ?? "")} connected={Boolean(health?.ok)} disabled={!activeRun || !activeId || loading || creating} timeline={activeRun?.activity ?? timeline} workflow={activeRun ? workflow : []} streamingText={streamingText} running={agentRunning} stopping={stopping} pendingAgentStatus={pendingAgentStatus} clarification={visibleClarification} onSend={(text, images, accepted) => void send(text, images, undefined, accepted)} onStop={() => void stopAgent()} onAnswerClarification={answerClarification} onDismissClarification={() => { if (visibleClarification) setAnsweredClarificationId(visibleClarification.id); setLiveClarification(undefined); }} /></div>
       {view === 'canvas' && <div className="solution-library-switch" role="group" aria-label={t('Editor library')}>
         <button aria-pressed={editorLibrary === 'versions'} onClick={() => setEditorLibrary('versions')}><Layers3 size={16} aria-hidden="true" />{t('Versions')}</button>
         <button aria-pressed={editorLibrary === 'assets'} onClick={() => setEditorLibrary('assets')}><Images size={16} aria-hidden="true" />{t('Assets')}</button>
@@ -659,7 +691,7 @@ export function App() {
       </aside>
       {navigationOpen && <button className="navigation-scrim" aria-label={t("Close project navigation")} onClick={() => setNavigationOpen(false)} />}
       {toolVisible && <button className="agent-scrim" aria-label={t("Close tool panel")} onClick={() => setToolOpen(false)} />}
-      {connectionError && <div className="connection-banner"><span><strong>{t("Server unavailable")}</strong><small>{t(connectionError)}</small></span><button onClick={() => void loadWorkspace()} disabled={loading}><RefreshCw className={loading ? "spin" : ""} size={14} /> {loading ? t("Connecting…") : t("Reconnect")}</button></div>}
+      {connectionError && !cloudEnabled && <div className="connection-banner"><span><strong>{t("Server unavailable")}</strong><small>{t(connectionError)}</small></span><button onClick={() => void loadWorkspace()} disabled={loading}><RefreshCw className={loading ? "spin" : ""} size={14} /> {loading ? t("Connecting…") : t("Reconnect")}</button></div>}
       {notice && <div className="toast">{t(notice)}</div>}
       {blockingProject && <ProjectBusyDialog operation={blockingProject} title={runs.find(run => run.id === blockingProject.projectId)?.title} onClose={() => setBlockingProject(undefined)} onReturn={() => { const id = blockingProject.projectId; setBlockingProject(undefined); void selectProject(id); }}/>}
       {settingsOpen && runtimeConfig && <SettingsModal initial={runtimeConfig} onClose={() => setSettingsOpen(false)} onSave={saveSettings} />}

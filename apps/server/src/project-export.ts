@@ -37,9 +37,9 @@ export async function prepareProjectExport(workspaceDir: string, runId: string, 
   const runDir = await realpath(join(runsRoot, runId));
   if (!runDir.startsWith(`${runsRoot}${sep}`)) throw new Error("Invalid run path");
   const state = JSON.parse(await readFile(join(runDir, "run-state.json"), "utf8"));
-  if (state.stages?.build !== "completed") throw new Error("Export requires a completed build");
   const version = options.versionId === undefined ? undefined : await findSolutionVersion(workspaceDir, runId, options.versionId);
   if (options.versionId !== undefined && !version) throw new Error("Unknown solution version");
+  if (!version && state.stages?.build !== "completed") throw new Error("Export requires a completed build");
   const events = (await readFile(join(runDir, "bus.jsonl"), "utf8").catch(() => "")).split(/\r?\n/u).filter(Boolean).flatMap((line) => {
     try { return [JSON.parse(line)]; } catch { return []; }
   });

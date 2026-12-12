@@ -1,6 +1,8 @@
-import { cloudMessage } from './cloud-client';
+import { cloudMessage, assertCloudConnection } from './cloud-client';
 
 export async function cloudRequest<T>(path: string, input?: unknown, options: { method?: string; signal?: AbortSignal; headers?: Record<string,string> } = {}): Promise<T> {
+  const method = options.method ?? (input === undefined ? 'GET' : 'POST');
+  if (!['GET', 'HEAD'].includes(method.toUpperCase()) && !path.startsWith('/api/auth/')) assertCloudConnection();
   const response = await fetch(path, {
     credentials: 'same-origin',
     cache: 'no-store',

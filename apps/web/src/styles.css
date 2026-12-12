@@ -1524,3 +1524,5 @@ body:has(#config-panel-updates) .desktop-update-notice:not([data-draining="true"
 .publish-dialog .publication-review-empty { margin: 0 0 14px; color: #8b9480; font-size: 11px; }
 @media (max-width: 420px) { .publication-review-heading { padding: 13px 12px; gap: 7px; } .publication-review-heading h3 { font-size: 11px; } .publication-review-feedback { margin-inline: 12px; padding: 10px; } .publish-dialog .publication-review-explanation { margin-inline: 12px; } .publication-review-history > summary { padding-inline: 12px; } .publication-review-timeline { padding-inline: 12px; } .publication-review-event { gap: 7px; flex-wrap: wrap; } }
 @media (prefers-reduced-motion: reduce) { .publication-review-chevron { transition: none; } }
+.preview-pdf-result { position: absolute; z-index: 3; top: 64px; right: 28px; max-width: 460px; max-height: 180px; overflow: auto; padding: 12px; background: #fff; color: #292a25; border: 1px solid #deded7; border-radius: 8px; font-size: 12px; line-height: 1.6; }
+.solution-preview .preview-pdf-result, .solution-preview .preview-export-error { position: static; margin: 8px 0; }

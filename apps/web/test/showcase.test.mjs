@@ -84,7 +84,7 @@ createRoot(document.getElementById('root')).render(React.createElement(Fixture))
     await frame.locator('#language').click(); assert.equal(await frame.locator('#greeting').textContent(), 'Hello');
     assert.equal(await page.locator('iframe').getAttribute('sandbox'), 'allow-scripts allow-downloads');
     assert.equal(await page.getByRole('combobox', { name: 'Prototype viewport' }).count(), 0);
-    for(const name of ['Open','Export','Portfolio PDF']) assert.equal(await page.getByRole(name==='Open'?'link':'button',{name,exact:true}).count(),0);
+    for(const name of ['Open','Export']) assert.equal(await page.getByRole(name==='Open'?'link':'button',{name,exact:true}).count(),1);assert.equal(await page.getByRole('button',{name:'Portfolio PDF',exact:true}).count(),0);
     assert.equal(exportCalls,0);
     assert.equal(await page.getByRole('button',{name:'Publish',exact:true}).isDisabled(),true);
     await page.getByText('HTML UX/UI projects cannot currently be published to the official Gallery',{exact:true}).waitFor();
@@ -146,7 +146,7 @@ createRoot(document.getElementById('root')).render(React.createElement(Fixture))
     await showcase.click();
     await frame.getByRole('heading', { name: 'Design Gallery' }).waitFor();
     assert.match(await page.locator('iframe').getAttribute('src'), /00-gallery.html$/);
-    for(const name of ['Open','Export','Portfolio PDF']) assert.equal(await page.getByRole(name==='Open'?'link':'button',{name,exact:true}).count(),0);
+    for(const name of ['Open','Export','Portfolio PDF']) assert.equal(await page.getByRole(name==='Open'?'link':'button',{name,exact:true}).count(),1);
     assert.equal(exportCalls,0);
     assert.equal(calls, 5); // Gallery never requests an HTML preview.
     cloudAuthor=true;profileUnavailable=true;publishCalls=0;holdPublish=false;

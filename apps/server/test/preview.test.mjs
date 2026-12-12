@@ -34,12 +34,15 @@ test('isolated preview serves only committed pages/resources and revokes changed
     assert.equal(response.status, 200);
     assert.match(response.headers.get('content-security-policy'), /connect-src 'none'/);
     assert.match(response.headers.get('content-type'), /text\/html/);
+    assert.equal(response.headers.get('cache-control'), 'private, no-cache');
+    const cached = await fetch(preview.url, {headers:{'If-None-Match':response.headers.get('etag')}});
+    assert.equal(cached.status,304); assert.equal(await cached.text(),'');
     const js = new URL('app.js', preview.url).href;
     assert.match((await fetch(js)).headers.get('content-type'), /javascript/);
     assert.equal((await fetch(new URL('../../brief.json', preview.url))).status, 404);
     await assert.rejects(service.open('demo', 'artifacts/ui/app.js'), /Unknown/);
     await writeFile(join(runDir, 'artifacts/ui/app.js'), 'Changed');
-    assert.equal((await fetch(js)).status, 404);
+    assert.equal((await fetch(js, {headers:{'If-None-Match':'*'}})).status, 404);
     await writeFile(join(runDir, 'run-state.json'), JSON.stringify({ stages: { build: 'pending' } }));
     assert.equal((await fetch(preview.url)).status, 404);
     await assert.rejects(service.open('demo'), /completed/);

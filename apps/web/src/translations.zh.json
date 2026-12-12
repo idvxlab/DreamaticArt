@@ -895,5 +895,6 @@
   "Applies to new images only. JPG reduces file size; transparent images remain PNG. Existing images are unchanged.": "仅用于新生成图片。JPG 可减小文件体积；透明图片保留 PNG，已有图片不变。",
   "1–100, higher preserves more detail. Used only when saving JPG. Default 85.": "取值 1–100，越高保留细节越多。仅保存 JPG 时生效，默认 85。",
   "jpg": "JPG",
-  "png": "PNG"
+  "png": "PNG",
+  "PDF version mismatch. Please update the server and retry.": "PDF 版本不匹配，请更新服务端后重试。"
 }

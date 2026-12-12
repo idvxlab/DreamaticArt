@@ -148,7 +148,7 @@ export class CloudRuntime {
             res.setHeader('Cache-Control', 'private, no-store');
             res.setHeader('X-Content-Type-Options', 'nosniff');
             if (path === '/api/cloud/mode') {
-                send(res, 200, { cloud: true });
+                send(res, 200, { cloud: true, desktop: { minProtocol: 1, maxProtocol: 1 } });
                 return;
             }
             if (path === '/api/health') {
@@ -355,8 +355,11 @@ export class CloudRuntime {
         const token=/^\/cloud-preview\/([a-f0-9]{48})\//.exec(url)?.[1];
         const ctx=cloudContext.getStore();
         if(!token || !ctx || !req.headers.cookie)throw new CloudError(403,'PREVIEW_DENIED');
-        const credential=randomBytes(32).toString('hex');
-        this.previewSessions.set(credential,{cookie:req.headers.cookie,user:ctx.user.id,token,expires:Date.now()+15*60000});
+        // Keep the cookie stable while the same authenticated session reopens the
+        // same committed preview, so Vary: Cookie can reuse its validated cache.
+        const now=Date.now();
+        const credential=[...this.previewSessions].find(([,grant])=>grant.expires>now && grant.cookie===req.headers.cookie && grant.user===ctx.user.id && grant.token===token)?.[0] ?? randomBytes(32).toString('hex');
+        this.previewSessions.set(credential,{cookie:req.headers.cookie,user:ctx.user.id,token,expires:now+15*60000});
         for(const [key,value] of this.previewSessions)if(value.expires<Date.now())this.previewSessions.delete(key);
         while(this.previewSessions.size>512)this.previewSessions.delete(this.previewSessions.keys().next().value!);
         res.setHeader('Set-Cookie',`dreamatic_preview=${credential}; Path=/cloud-preview/${token}/; HttpOnly; Secure; SameSite=None; Max-Age=900`);

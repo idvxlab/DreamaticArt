@@ -666,6 +666,20 @@ export async function runInventory(workspaceDir: string, options: { summary?: bo
   finally { if (pendingRunInventories.get(key) === task) pendingRunInventories.delete(key); }
 }
 
+// Only directory-derived summary data is briefly reused; status and permissions
+// are still read on every request. Detailed project reads bypass this cache.
+const summaryFiles = new Map<string, {expires:number; files:string[]; copies:Map<string,string>}>();
+async function inventoryFiles(runDir: string, summary: boolean) {
+  const cached = summary && summaryFiles.get(runDir);
+  if (cached && cached.expires > Date.now()) return cached;
+  const result = {files:await walk(runDir), copies:await pageResourceCopies(runDir), expires:Date.now()+5000};
+  if (summary) {
+    summaryFiles.delete(runDir); summaryFiles.set(runDir,result);
+    while(summaryFiles.size>128) summaryFiles.delete(summaryFiles.keys().next().value!);
+  }
+  return result;
+}
+
 async function readRunInventory(workspaceDir: string, options: { summary?: boolean; runId?: string }): Promise<RunView[]> {
   const runsDir = join(workspaceDir, "runs");
   const runs: RunView[] = [];
@@ -676,8 +690,8 @@ async function readRunInventory(workspaceDir: string, options: { summary?: boole
     const brief: Record<string, unknown> = await readFile(join(runDir, "brief.json"), "utf8").then((source) => record(JSON.parse(source) as unknown)).catch(() => ({}));
     const state: Record<string, unknown> = await readFile(join(runDir, "run-state.json"), "utf8").then((source) => record(JSON.parse(source) as unknown)).catch(() => ({}));
     const scope = record(brief.resolvedScope);
-    const files = await walk(runDir);
-    const resourceCopies = await pageResourceCopies(runDir), existingFiles = new Set(files);
+    const inventory = await inventoryFiles(runDir, Boolean(options.summary));
+    const files = inventory.files, resourceCopies = inventory.copies, existingFiles = new Set(files);
     const documents = options.summary ? [] : files
       .filter((path) => {
         const runPath = relative(runDir, path).replaceAll("\\", "/");

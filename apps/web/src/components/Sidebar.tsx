@@ -1,3 +1,4 @@
+import { DesktopSidebarResize } from './DesktopSidebarResize';
 import { cloudEnabled } from '../cloud-client';
 import { useI18n } from "../i18n";
 import { BookOpen, FileText, Images, LayoutDashboard, FileImage, Info, Github, Check, ChevronDown, Layers3, MoreHorizontal, Pencil, Plus, Search, Settings2, Sparkles, Trash2, X } from "lucide-react";
@@ -135,6 +136,7 @@ export function Sidebar({ view, onChangeView, runs, activeRunId, onCreate, onSel
         ))}
         {visibleRuns.length === 0 && <p className="empty-projects">{t("No matching projects")}</p>}
       </div>
+      {window.dreamaticCloudDesktop && <DesktopSidebarResize/>}
       {aboutOpen && <AboutModal onClose={() => { setAboutOpen(false); brandButton.current?.focus(); }} />}
     </aside>
   );

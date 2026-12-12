@@ -1,3 +1,4 @@
+import { thumbnailUrl } from '../media-url';
 import { useState } from 'react';
 import { AlignLeft, Box, File, FileCode2, FileJson, FilePenLine, FileSpreadsheet, FileText, FileType2, Film, Globe, Image, Presentation, VectorSquare, type LucideIcon } from 'lucide-react';
 import { assetUrl } from '../asset-url';
@@ -35,6 +36,7 @@ export function FileListPreview({ file, runId }: { file: ProjectFile; runId?: st
   const { t } = useI18n();
   const kind = file.kind.toLowerCase().replace(/^\./u, '');
   const { icon: Icon, label } = appearances[kind] ?? { icon: File, label: 'Other file' };
+  const [failedThumbnail, setFailedThumbnail] = useState<string>();
   const [failed, setFailed] = useState<string>();
   let source = imageUrl(file.thumbnailUrl ?? (file.versionId ? file.url : undefined));
   if (!source && /^(png|jpe?g|webp|gif|svg)$/u.test(kind)) {
@@ -44,9 +46,12 @@ export function FileListPreview({ file, runId }: { file: ProjectFile; runId?: st
     if (source?.startsWith('/') && file.modifiedAt) source += `${source.includes('?') ? '&' : '?'}v=${encodeURIComponent(file.modifiedAt)}`;
   }
   const version = `${runId}:${file.id}:${file.modifiedAt}:${source}`;
+  const original = source;
+  const small = thumbnailUrl(original, 320, kind);
+  if (small !== failedThumbnail) source = small;
   const badge = kind === 'web' ? 'WEB' : kind && kind.length <= 5 ? kind.toUpperCase() : 'FILE';
   const thumbnail = source && failed !== version;
   return <span className="file-list-preview" role="img" aria-label={t(label)} title={`${t(label)} · ${badge}`}>
-    {thumbnail ? <img key={version} src={source} alt="" loading="lazy" decoding="async" onError={() => setFailed(version)} /> : <><Icon size={21} aria-hidden="true" /><span className="file-type-badge" aria-hidden="true">{badge}</span></>}
+    {thumbnail ? <img key={version} src={source} alt="" loading="lazy" decoding="async" onError={() => source !== original ? setFailedThumbnail(source) : setFailed(version)} /> : <><Icon size={21} aria-hidden="true" /><span className="file-type-badge" aria-hidden="true">{badge}</span></>}
   </span>;
 }
